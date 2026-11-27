@@ -1,871 +1,1183 @@
-import os
-import io
-import glob
 import base64
-from datetime import datetime
-import streamlit as st
-import pandas as pd
+from datetime import date, timedelta
+from io import BytesIO
+from pathlib import Path
+
 import altair as alt
+import pandas as pd
+import streamlit as st
 from PIL import Image, ImageChops
-from conexao import conectar
-from entidades import Obra, Colaborador, MaterialObra, EpiObra
-from seed import popular_banco
+
 from regras import (
-    ErroRegraNegocio, autenticar_usuario, listar_obras, cadastrar_obra,
-    cadastrar_colaborador, alterar_situacao_colaborador, cadastrar_usuario_sistema,
-    cadastrar_material_obra, excluir_material_obra, registrar_movimentacao_material,
-    cadastrar_epi_obra, registrar_entrada_epi, registrar_entrega_epi,
-    associar_funcao_epi, verificar_alertas_estoque, avaliar_alertas_epi,
-    verificar_pendencias_epi, gerar_csv_memoria
+    ajustar_estoque_material,
+    autenticar_usuario,
+    cadastrar_colaborador,
+    cadastrar_epi,
+    cadastrar_equipamento,
+    cadastrar_material,
+    criar_obra,
+    criar_usuario,
+    devolver_equipamento,
+    entrada_estoque_epi,
+    entregar_epi,
+    entregar_equipamento,
+    excluir_material,
+    excluir_obra,
+    excluir_usuario,
+    listar_colaboradores,
+    listar_epis,
+    listar_equipamentos,
+    listar_materiais,
+    listar_movimentacoes_epi,
+    listar_movimentacoes_equipamentos,
+    listar_movimentacoes_materiais,
+    listar_obras,
+    listar_usuarios,
+    movimentar_material,
+    obter_alertas,
+    resumo_financeiro_materiais,
+    vincular_epi_funcao,
 )
+from seed import popular_dados_iniciais
+
+BASE_DIR = Path(__file__).resolve().parent
 
 st.set_page_config(
-    page_title="SISTEMA DE GESTÃO DE OBRAS VIPETRO",
+    page_title="Vipetro | Gestão de Obras",
     layout="wide",
-    initial_sidebar_state="expanded"
+    initial_sidebar_state="expanded",
 )
 
-popular_banco()
+popular_dados_iniciais()
 
 
-def obter_imagem_logo():
-    base_dir = os.path.dirname(os.path.abspath(__file__))
-    padroes = ["*vipetro*.*", "logo*.*", "WhatsApp Image*.*"]
-    exts = (".jpg", ".jpeg", ".png", ".webp")
-    for padrao in padroes:
-        for caminho in sorted(glob.glob(os.path.join(base_dir, padrao))):
-            if os.path.basename(caminho).lower().startswith("fundo"):
-                continue
-            if caminho.lower().endswith(exts) and os.path.isfile(caminho):
-                img = Image.open(caminho).convert("RGB")
-                fundo = Image.new("RGB", img.size, (255, 255, 255))
-                bbox = ImageChops.difference(img, fundo).getbbox()
-                if bbox:
-                    w, h = img.size
-                    img = img.crop((
-                        max(0, bbox[0] - 10),
-                        max(0, bbox[1] - 10),
-                        min(w, bbox[2] + 10),
-                        min(h, bbox[3] + 10),
-                    ))
-                return img
+def _encontrar_arquivo_imagem(palavras_chave: list[str], ignorar: list[str] | None = None) -> Path | None:
+    ignorar = ignorar or []
+    exts = {".jpg", ".jpeg", ".png", ".webp"}
+    for arq in sorted(BASE_DIR.iterdir()):
+        if not arq.is_file():
+            continue
+        nome_low = arq.name.lower()
+        if arq.suffix.lower() not in exts:
+            continue
+        if any(ig in nome_low for ig in ignorar):
+            continue
+        if any(chave in nome_low for chave in palavras_chave):
+            return arq
     return None
 
 
-def logo_para_base64() -> str:
-    img = obter_imagem_logo()
-    if img is None:
+def _preparar_logo_transparente(path: Path | None) -> str:
+    if not path or not path.exists():
         return ""
-    img.thumbnail((300, 110), Image.LANCZOS)
+    img = Image.open(path).convert("RGB")
+    fundo = Image.new("RGB", img.size, (255, 255, 255))
+    bbox = ImageChops.difference(img, fundo).getbbox()
+    if bbox:
+        w, h = img.size
+        img = img.crop((
+            max(0, bbox[0] - 8),
+            max(0, bbox[1] - 8),
+            min(w, bbox[2] + 8),
+            min(h, bbox[3] + 8),
+        ))
+    img.thumbnail((340, 130), Image.LANCZOS)
     rgba = img.convert("RGBA")
     rgba.putdata([
         (255, 255, 255, 0) if (r > 235 and g > 235 and b > 235) else (r, g, b, a)
         for (r, g, b, a) in rgba.getdata()
     ])
-    buf = io.BytesIO()
+    buf = BytesIO()
     rgba.save(buf, format="PNG")
     return base64.b64encode(buf.getvalue()).decode("utf-8")
 
 
-def obter_fundo_login_css() -> str:
-    base_dir = os.path.dirname(os.path.abspath(__file__))
-    for padrao in ["fundo_vipetro*.*", "banner_vipetro*.*"]:
-        for caminho in sorted(glob.glob(os.path.join(base_dir, padrao))):
-            if caminho.lower().endswith((".jpg", ".jpeg", ".png", ".webp")):
-                with open(caminho, "rb") as f:
-                    b64 = base64.b64encode(f.read()).decode("utf-8")
-                ext = caminho.split(".")[-1].lower()
-                mime = "jpeg" if ext in ("jpg", "jpeg") else ext
-                return f"url('data:image/{mime};base64,{b64}')"
+def _obter_fundo_login_css(path: Path | None) -> str:
+    if path and path.exists():
+        b64 = base64.b64encode(path.read_bytes()).decode("utf-8")
+        ext = path.suffix.lstrip(".").lower()
+        mime = "jpeg" if ext in ("jpg", "jpeg") else ext
+        return f"url('data:image/{mime};base64,{b64}')"
 
     svg = (
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" '
-        'preserveAspectRatio="xMidYMid slice">'
-        '<defs>'
-        '<linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">'
-        '<stop offset="0%" stop-color="#1E4E8C"/>'
-        '<stop offset="55%" stop-color="#4A89C8"/>'
-        '<stop offset="100%" stop-color="#9BC4E2"/>'
-        '</linearGradient>'
-        '<linearGradient id="water" x1="0" y1="0" x2="0" y2="1">'
-        '<stop offset="0%" stop-color="#27496D"/>'
-        '<stop offset="50%" stop-color="#1B3654"/>'
-        '<stop offset="100%" stop-color="#0F2238"/>'
-        '</linearGradient>'
-        '</defs>'
-        '<rect width="1600" height="520" fill="url(#sky)"/>'
-        '<ellipse cx="320" cy="150" rx="220" ry="55" fill="#FFFFFF" opacity="0.22"/>'
-        '<ellipse cx="950" cy="120" rx="280" ry="65" fill="#FFFFFF" opacity="0.18"/>'
-        '<path d="M0 470 Q350 400 720 455 T1600 430 L1600 530 L0 530 Z" fill="#1E4620"/>'
-        '<path d="M0 490 Q480 440 960 480 T1600 465 L1600 535 L0 535 Z" fill="#2D5A27"/>'
-        '<rect y="520" width="1600" height="380" fill="url(#water)"/>'
-        '<g stroke="#0D1B2A" stroke-width="7" fill="none" opacity="0.92">'
-        '<line x1="0" y1="340" x2="1600" y2="395"/>'
-        '<line x1="0" y1="365" x2="1600" y2="415"/>'
-        '<line x1="120" y1="344" x2="120" y2="760"/>'
-        '<line x1="155" y1="345" x2="155" y2="760"/>'
-        '<line x1="340" y1="352" x2="340" y2="730"/>'
-        '<line x1="370" y1="353" x2="370" y2="730"/>'
-        '<line x1="560" y1="360" x2="560" y2="700"/>'
-        '<line x1="780" y1="367" x2="780" y2="675"/>'
-        '<line x1="1000" y1="375" x2="1000" y2="650"/>'
-        '<line x1="1220" y1="382" x2="1220" y2="630"/>'
-        '<line x1="1420" y1="389" x2="1420" y2="615"/>'
-        '</g></svg>'
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice">'
+        '<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">'
+        '<stop offset="0%" stop-color="#0B1F3A"/><stop offset="100%" stop-color="#1E4E8C"/>'
+        '</linearGradient></defs><rect width="1600" height="900" fill="url(#bg)"/></svg>'
     )
     b64_svg = base64.b64encode(svg.encode("utf-8")).decode("utf-8")
     return f"url('data:image/svg+xml;base64,{b64_svg}')"
 
 
-def exibir_logo():
-    img = obter_imagem_logo()
-    if img is not None:
-        st.image(img, use_container_width=True)
+LOGO_PATH = _encontrar_arquivo_imagem(["logo", "vipetro", "whatsapp"], ignorar=["fundo", "banner"])
+FUNDO_PATH = _encontrar_arquivo_imagem(["fundo", "banner"])
+LOGO_B64 = _preparar_logo_transparente(LOGO_PATH)
 
 
-if "usuario_logado" not in st.session_state:
-    st.session_state.usuario_logado = None
+def formatar_moeda(valor: float) -> str:
+    return f"R$ {valor:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def render_kpi_cards(cards: list[tuple[str, str]]) -> None:
+    cols = st.columns(len(cards))
+    for col, (titulo, valor) in zip(cols, cards):
+        with col:
+            st.markdown(
+                f"""
+                <div class="kpi-card">
+                    <div class="kpi-title">{titulo}</div>
+                    <div class="kpi-value">{valor}</div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
 
 
 def tela_login():
-    logo_b64 = logo_para_base64()
-    fundo_css = obter_fundo_login_css()
-    if logo_b64:
-        logo_html = (
-            f'<img src="data:image/png;base64,{logo_b64}" '
-            'alt="VIPETRO" style="height:52px;width:auto;display:block;">'
-        )
-    else:
-        logo_html = (
-            '<span style="font-weight:900;font-size:1.6rem;color:#0F172A;">'
-            'VIPETRO</span>'
-        )
+    fundo_css = _obter_fundo_login_css(FUNDO_PATH)
+    logo_top_html = (
+        f'<img src="data:image/png;base64,{LOGO_B64}" alt="VIPETRO" style="height:50px;width:auto;display:block;">'
+        if LOGO_B64
+        else '<span style="font-weight:900;font-size:1.55rem;color:#0B1F3A;letter-spacing:1px;">VIPETRO</span>'
+    )
+    logo_card_html = (
+        f'<div style="text-align:center;margin-bottom:0.8rem;"><img src="data:image/png;base64,{LOGO_B64}" alt="VIPETRO" style="height:64px;width:auto;"></div>'
+        if LOGO_B64
+        else ""
+    )
 
-    st.markdown(f"""
-<style>
-*, *::before, *::after {{ transition: none !important; animation: none !important; }}
-.stAppDeployButton, #MainMenu, footer {{ display: none !important; }}
-header[data-testid="stHeader"] {{ background: transparent !important; }}
-.stApp {{
-    background-image: linear-gradient(90deg, rgba(10,22,42,0.78) 0%,
-        rgba(15,34,62,0.56) 55%, rgba(10,22,42,0.68) 100%), {fundo_css};
-    background-size: cover;
-    background-position: center;
-}}
-.block-container {{ padding: 0 !important; max-width: 100% !important; }}
-.vipetro-topbar {{
-    width: 100%; background-color: #EAEAEA; padding: 0.85rem 3.5rem;
-    display: flex; justify-content: space-between; align-items: center;
-    border-bottom: 1px solid #D4D4D8; box-shadow: 0 2px 8px rgba(0,0,0,0.12);
-    margin-bottom: 4.5rem;
-}}
-.vipetro-topbar-btn {{
-    background-color: #1649B8; color: #FFFFFF; padding: 0.7rem 1.5rem;
-    font-size: 0.8rem; font-weight: 700; letter-spacing: 0.8px;
-}}
-.hero-left {{ padding-left: 4.5rem; padding-top: 2rem; padding-right: 1.5rem; }}
-.hero-left h1 {{
-    color: #FFFFFF; font-size: 3rem; font-weight: 800; line-height: 1.15;
-    margin: 0 0 1rem 0; text-shadow: 0 3px 12px rgba(0,0,0,0.45);
-}}
-.hero-left p {{
-    color: #F1F5F9; font-size: 1.15rem; margin: 0;
-    text-shadow: 0 2px 8px rgba(0,0,0,0.45);
-}}
-div[data-testid="stForm"] {{
-    background-color: #FFFFFF !important; border: none !important;
-    border-top: 5px solid #1649B8 !important; border-radius: 0px !important;
-    padding: 2rem 2rem 1.8rem 2rem !important;
-    box-shadow: 0 16px 40px rgba(0,0,0,0.35) !important; margin-right: 4.5rem;
-}}
-.card-login-titulo {{
-    color: #0F172A; font-size: 1.45rem; font-weight: 700; margin: 0 0 1.1rem 0;
-}}
-div[data-testid="stForm"] input {{
-    border-radius: 0px !important; background-color: #F8FAFC !important;
-}}
-div[data-testid="stForm"] button[kind="primaryFormSubmit"] {{
-    background-color: #1649B8 !important; border-color: #1649B8 !important;
-    border-radius: 0px !important; font-weight: 700 !important;
-    letter-spacing: 0.6px !important; padding: 0.65rem 1rem !important;
-    margin-top: 0.5rem !important;
-}}
-</style>
-<div class="vipetro-topbar">
-    <div>{logo_html}</div>
-    <div class="vipetro-topbar-btn">PORTAL CORPORATIVO</div>
-</div>
-""", unsafe_allow_html=True)
+    st.markdown(
+        f"""
+        <style>
+        .stAppDeployButton, #MainMenu, footer {{ display: none !important; }}
+        header[data-testid="stHeader"] {{ background: transparent !important; }}
+        .stApp {{
+            background-image: linear-gradient(95deg, rgba(8, 20, 38, 0.84) 0%,
+                rgba(13, 33, 63, 0.68) 52%, rgba(8, 20, 38, 0.78) 100%), {fundo_css};
+            background-size: cover;
+            background-position: center;
+        }}
+        .block-container {{ padding: 0 !important; max-width: 100% !important; }}
+        .vipetro-topbar {{
+            width: 100%;
+            background-color: #FFFFFF;
+            padding: 0.85rem 3.5rem;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border-bottom: 3px solid #1649B8;
+            box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16);
+            margin-bottom: 4.2rem;
+        }}
+        .vipetro-topbar-badge {{
+            background-color: #0B1F3A;
+            color: #FFFFFF;
+            padding: 0.55rem 1.25rem;
+            font-size: 0.78rem;
+            font-weight: 700;
+            letter-spacing: 1px;
+            border-radius: 4px;
+        }}
+        .hero-left {{
+            padding-top: 2.2rem;
+            padding-right: 1rem;
+        }}
+        .hero-tag {{
+            display: inline-block;
+            background-color: rgba(22, 73, 184, 0.88);
+            color: #FFFFFF;
+            font-size: 0.75rem;
+            font-weight: 700;
+            letter-spacing: 1.2px;
+            padding: 0.35rem 0.85rem;
+            border-radius: 4px;
+            margin-bottom: 1rem;
+        }}
+        .hero-left h1 {{
+            color: #FFFFFF;
+            font-size: 2.85rem;
+            font-weight: 800;
+            line-height: 1.15;
+            margin: 0 0 1rem 0;
+            text-shadow: 0 3px 14px rgba(0, 0, 0, 0.45);
+        }}
+        .hero-left p {{
+            color: #E2E8F0;
+            font-size: 1.1rem;
+            line-height: 1.5;
+            margin: 0;
+            max-width: 540px;
+            text-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+        }}
+        div[data-testid="stForm"] {{
+            background-color: #FFFFFF !important;
+            border: none !important;
+            border-top: 5px solid #1649B8 !important;
+            border-radius: 10px !important;
+            padding: 2.2rem 2.1rem 2rem 2.1rem !important;
+            box-shadow: 0 20px 45px rgba(0, 0, 0, 0.38) !important;
+            max-width: 440px !important;
+            margin: 0 auto !important;
+        }}
+        .card-login-titulo {{
+            color: #0F172A;
+            font-size: 1.35rem;
+            font-weight: 700;
+            text-align: center;
+            margin: 0 0 0.25rem 0;
+        }}
+        .card-login-sub {{
+            color: #64748B;
+            font-size: 0.88rem;
+            text-align: center;
+            margin: 0 0 1.3rem 0;
+        }}
+        div[data-testid="stForm"] input {{
+            border-radius: 6px !important;
+            background-color: #F8FAFC !important;
+            color: #0F172A !important;
+        }}
+        div[data-testid="stForm"] button[kind="primaryFormSubmit"] {{
+            background-color: #1649B8 !important;
+            border-color: #1649B8 !important;
+            border-radius: 6px !important;
+            font-weight: 700 !important;
+            letter-spacing: 0.6px !important;
+            padding: 0.65rem 1rem !important;
+            margin-top: 0.6rem !important;
+        }}
+        </style>
+        <div class="vipetro-topbar">
+            <div>{logo_top_html}</div>
+            <div class="vipetro-topbar-badge">PORTAL CORPORATIVO</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
-    col_esq, col_dir = st.columns([1.45, 0.95], gap="large")
+    _, col_esq, col_dir, _ = st.columns([0.14, 1.35, 0.95, 0.22], gap="large")
     with col_esq:
-        st.markdown("""
-<div class="hero-left">
-    <h1>SISTEMA DE GESTÃO<br>DE OBRAS VIPETRO</h1>
-    <p>Vipetro Construções e Montagens • Controle Operacional</p>
-</div>
-""", unsafe_allow_html=True)
+        st.markdown(
+            """
+            <div class="hero-left">
+                <div class="hero-tag">VIPETRO CONSTRUÇÕES E MONTAGENS</div>
+                <h1>SISTEMA DE GESTÃO<br>DE OBRAS VIPETRO</h1>
+                <p>Controle integrado de materiais, custos de estoque, EPIs, equipamentos e efetivo operacional por unidade.</p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
 
     with col_dir:
         with st.form("form_login"):
             st.markdown(
-                '<div class="card-login-titulo">Acesso Restrito</div>',
+                f"""
+                {logo_card_html}
+                <div class="card-login-titulo">Acesso ao Sistema</div>
+                <div class="card-login-sub">Insira suas credenciais corporativas</div>
+                """,
                 unsafe_allow_html=True,
             )
             usuario = st.text_input("Usuário", placeholder="Digite seu login")
             senha = st.text_input("Senha", type="password", placeholder="Digite sua senha")
-            entrar = st.form_submit_button(
-                "ENTRAR NO SISTEMA", type="primary", use_container_width=True
-            )
+            entrar = st.form_submit_button("ENTRAR NO SISTEMA", type="primary", use_container_width=True)
             if entrar:
-                try:
-                    st.session_state.usuario_logado = autenticar_usuario(usuario, senha)
+                user = autenticar_usuario(usuario, senha)
+                if user:
+                    st.session_state["usuario_logado"] = user
                     st.rerun()
-                except ErroRegraNegocio as e:
-                    st.error(str(e))
-
-
-def tela_principal():
-    st.markdown("""
-<style>
-*, *::before, *::after { transition: none !important; animation: none !important; }
-.stAppDeployButton, #MainMenu { display: none !important; }
-.vipetro-banner {
-    background: linear-gradient(90deg, #003366 0%, #00529B 65%, #0073E6 100%);
-    padding: 1.35rem 2rem; border-radius: 10px; color: #FFFFFF;
-    margin-bottom: 1.5rem; box-shadow: 0 4px 12px rgba(0,51,102,0.14);
-}
-.vipetro-banner h1 { margin: 0; font-size: 1.55rem; font-weight: 700; color: #FFFFFF; }
-.vipetro-banner p { margin: 0.25rem 0 0 0; font-size: 0.95rem; color: #E2E8F0; }
-div[data-testid="stMetric"] {
-    background-color: #FFFFFF; border: 1px solid #E2E8F0; border-left: 5px solid #00529B;
-    padding: 1rem 1.2rem; border-radius: 8px; box-shadow: 0 2px 6px rgba(15,23,42,0.04);
-}
-section[data-testid="stSidebar"] { background-color: #FFFFFF; border-right: 1px solid #E2E8F0; }
-[data-testid="stSidebarUserContent"] { display: flex; flex-direction: column; min-height: 92vh; }
-.sidebar-spacer { flex-grow: 1; min-height: 110px; }
-section[data-testid="stSidebar"] div[role="radiogroup"] { gap: 0.65rem; margin-top: 0.5rem; }
-section[data-testid="stSidebar"] div[role="radiogroup"] label {
-    padding: 0.55rem 0.65rem; border-radius: 6px; border: 1px solid transparent;
-}
-section[data-testid="stSidebar"] div[role="radiogroup"] label:hover {
-    background-color: #F1F5F9; border-color: #CBD5E1;
-}
-section[data-testid="stSidebar"] div[role="radiogroup"] label p {
-    font-size: 1.15rem !important; font-weight: 600 !important; color: #0F172A !important;
-}
-.stButton > button { border-radius: 6px; font-weight: 600; }
-</style>
-""", unsafe_allow_html=True)
-
-    user = st.session_state.usuario_logado
-    eh_master = user["perfil"] == "master"
-
-    with st.sidebar:
-        exibir_logo()
-        st.markdown("<div style='height: 8px;'></div>", unsafe_allow_html=True)
-        if eh_master:
-            st.info(f"Usuário: **{user['username']}** (MASTER)")
-            obras_disp = listar_obras(apenas_ativas=False)
-            opcoes_obra = {"TODAS": "Todas as Obras (Visão Geral)"}
-            for ob in obras_disp:
-                opcoes_obra[ob["codigo"]] = f"{ob['codigo']} - {ob['nome']}"
-            chave_sel = st.selectbox(
-                "Obra em visualização:",
-                list(opcoes_obra.keys()),
-                format_func=lambda k: opcoes_obra[k],
-            )
-            obra_ativa = None if chave_sel == "TODAS" else chave_sel
-            titulo_unidade = opcoes_obra[chave_sel]
-        else:
-            st.info(f"Usuário: **{user['username']}**\n\nUnidade: **{user['obra_nome']}**")
-            obra_ativa = user["obra_codigo"]
-            titulo_unidade = f"{user['obra_codigo']} — {user['obra_nome']}"
-
-        opcoes_menu = [
-            "Dashboard Gerencial",
-            "Materiais e Estoque",
-            "Controle de EPIs",
-            "Colaboradores",
-        ]
-        if eh_master:
-            opcoes_menu.append("Obras e Acessos")
-
-        menu = st.radio("Navegação", opcoes_menu, label_visibility="collapsed")
-        st.markdown('<div class="sidebar-spacer"></div>', unsafe_allow_html=True)
-        st.divider()
-        if st.button("Sair / Trocar Usuário", use_container_width=True):
-            st.session_state.usuario_logado = None
-            st.rerun()
-
-    st.markdown(f"""
-<div class="vipetro-banner">
-    <h1>SISTEMA DE GESTÃO DE OBRAS VIPETRO — {titulo_unidade}</h1>
-    <p>{menu} • Operador: {user['username']}</p>
-</div>
-""", unsafe_allow_html=True)
-
-    if menu == "Dashboard Gerencial":
-        conn = conectar()
-        criticos = verificar_alertas_estoque(obra_ativa)
-        epis_status = avaliar_alertas_epi(obra_ativa)
-        vencidos = [e for e in epis_status if e["status"] == "VENCIDO"]
-        vencendo = [e for e in epis_status if e["status"] == "PRÓXIMO DO VENCIMENTO"]
-
-        if obra_ativa:
-            total_mat = conn.execute(
-                "SELECT COUNT(*) FROM materiais WHERE obra_codigo = ?", (obra_ativa,)
-            ).fetchone()[0]
-            colab_ativos = conn.execute(
-                "SELECT COUNT(*) FROM colaboradores WHERE obra_codigo = ? AND situacao = 'ativo'",
-                (obra_ativa,),
-            ).fetchone()[0]
-            df_est = pd.read_sql_query(
-                'SELECT descricao AS Material, saldo AS "Saldo Atual", '
-                'estoque_minimo AS "Estoque Mínimo" '
-                'FROM materiais WHERE obra_codigo = ? ORDER BY codigo',
-                conn,
-                params=(obra_ativa,),
-            )
-        else:
-            total_mat = conn.execute("SELECT COUNT(*) FROM materiais").fetchone()[0]
-            colab_ativos = conn.execute(
-                "SELECT COUNT(*) FROM colaboradores WHERE situacao = 'ativo'"
-            ).fetchone()[0]
-            df_est = pd.read_sql_query(
-                'SELECT obra_codigo || " - " || codigo AS Material, '
-                'saldo AS "Saldo Atual", estoque_minimo AS "Estoque Mínimo" '
-                'FROM materiais ORDER BY obra_codigo, codigo',
-                conn,
-            )
-        conn.close()
-
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Materiais Cadastrados", total_mat)
-        c2.metric(
-            "Abaixo do Estoque Mínimo",
-            len(criticos),
-            delta=f"-{len(criticos)} críticos" if criticos else "Estoque regular",
-            delta_color="inverse",
-        )
-        c3.metric(
-            "EPIs Vencidos / A Vencer",
-            f"{len(vencidos)} / {len(vencendo)}",
-            delta="Atenção SMS" if (vencidos or vencendo) else "Em dia",
-            delta_color="inverse",
-        )
-        c4.metric("Colaboradores Ativos", colab_ativos)
-
-        st.markdown("<br>", unsafe_allow_html=True)
-        col_esq, col_dir = st.columns([1.35, 1])
-        with col_esq:
-            with st.container(border=True):
-                st.subheader("Saldo Real vs. Estoque Mínimo")
-                if not df_est.empty:
-                    df_melted = df_est.melt(
-                        id_vars=["Material"],
-                        value_vars=["Saldo Atual", "Estoque Mínimo"],
-                        var_name="Indicador",
-                        value_name="Quantidade",
-                    )
-                    grafico = (
-                        alt.Chart(df_melted)
-                        .mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4)
-                        .encode(
-                            x=alt.X("Material:N", title=None, axis=alt.Axis(labelAngle=-25)),
-                            y=alt.Y("Quantidade:Q", title="Quantidade"),
-                            xOffset="Indicador:N",
-                            color=alt.Color(
-                                "Indicador:N",
-                                scale=alt.Scale(
-                                    domain=["Saldo Atual", "Estoque Mínimo"],
-                                    range=["#00529B", "#7DD3FC"],
-                                ),
-                                legend=alt.Legend(orient="top", title=None),
-                            ),
-                            tooltip=["Material", "Indicador", "Quantidade"],
-                        )
-                        .properties(height=340)
-                    )
-                    st.altair_chart(grafico, use_container_width=True)
                 else:
-                    st.info("Nenhum material cadastrado ainda.")
-
-        with col_dir:
-            with st.container(border=True):
-                st.subheader("Alertas Prioritários")
-                if criticos:
-                    for item in criticos:
-                        pref = f"[{item['obra_codigo']}] " if eh_master and not obra_ativa else ""
-                        st.warning(
-                            f"**{pref}{item['codigo']}** ({item['descricao']}): "
-                            f"Saldo **{item['saldo']}** / Mín. {item['estoque_minimo']}"
-                        )
-                else:
-                    st.success("Nenhum material abaixo do estoque mínimo.")
-                for epi in vencidos:
-                    pref = f"[{epi['obra_codigo']}] " if eh_master and not obra_ativa else ""
-                    st.error(f"**{pref}EPI Vencido:** {epi['epi']} — {epi['colaborador']}")
-                for epi in vencendo:
-                    pref = f"[{epi['obra_codigo']}] " if eh_master and not obra_ativa else ""
-                    st.warning(
-                        f"**{pref}Vence em {epi['dias_restantes']}d:** "
-                        f"{epi['epi']} — {epi['colaborador']}"
-                    )
-
-    elif menu == "Materiais e Estoque":
-        tab_est, tab_mov, tab_cad_exc, tab_hist = st.tabs([
-            "Posição de Estoque",
-            "Entrada / Saída",
-            "Cadastrar ou Excluir Material",
-            "Histórico de Movimentações",
-        ])
-
-        with tab_est:
-            conn = conectar()
-            if obra_ativa:
-                rows = conn.execute(
-                    "SELECT obra_codigo, codigo, descricao, unidade, saldo, estoque_minimo "
-                    "FROM materiais WHERE obra_codigo = ? ORDER BY codigo",
-                    (obra_ativa,),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT obra_codigo, codigo, descricao, unidade, saldo, estoque_minimo "
-                    "FROM materiais ORDER BY obra_codigo, codigo"
-                ).fetchall()
-            conn.close()
-            dados = []
-            for r in rows:
-                d = {
-                    "Código": r["codigo"],
-                    "Descrição": r["descricao"],
-                    "Unidade": r["unidade"],
-                    "Saldo Atual": r["saldo"],
-                    "Estoque Mínimo": r["estoque_minimo"],
-                    "Status": "CRÍTICO" if r["saldo"] < r["estoque_minimo"] else "OK",
-                }
-                if eh_master and not obra_ativa:
-                    d = {"Obra": r["obra_codigo"], **d}
-                dados.append(d)
-            c_busca, c_dl = st.columns([3, 1])
-            filtro = c_busca.text_input("Buscar material por código ou descrição:")
-            alertas = verificar_alertas_estoque(obra_ativa)
-            if alertas:
-                c_dl.markdown("<br>", unsafe_allow_html=True)
-                c_dl.download_button(
-                    "Baixar Alertas (CSV)",
-                    data=gerar_csv_memoria(alertas),
-                    file_name="alertas_vipetro.csv",
-                    mime="text/csv",
-                    use_container_width=True,
-                )
-            if filtro:
-                dados = [
-                    d for d in dados
-                    if filtro.lower() in d["Código"].lower()
-                    or filtro.lower() in d["Descrição"].lower()
-                ]
-            st.dataframe(dados, use_container_width=True, hide_index=True)
-
-        with tab_mov:
-            if not obra_ativa:
-                st.info("Selecione uma obra específica no menu lateral.")
-            else:
-                conn = conectar()
-                mats = conn.execute(
-                    "SELECT codigo, descricao, saldo, unidade FROM materiais "
-                    "WHERE obra_codigo = ? ORDER BY codigo",
-                    (obra_ativa,),
-                ).fetchall()
-                conn.close()
-                if not mats:
-                    st.warning("Cadastre um material primeiro.")
-                else:
-                    opcoes_mat = {
-                        m["codigo"]: f"{m['codigo']} — {m['descricao']} (Saldo: {m['saldo']} {m['unidade']})"
-                        for m in mats
-                    }
-                    with st.container(border=True):
-                        st.subheader("Movimentação de Material")
-                        tipo = st.radio("Operação:", ["ENTRADA", "SAIDA"], horizontal=True)
-                        with st.form("form_mov_mat"):
-                            c1, c2 = st.columns([2, 1])
-                            cod_mat = c1.selectbox(
-                                "Material*",
-                                list(opcoes_mat.keys()),
-                                format_func=lambda k: opcoes_mat[k],
-                            )
-                            qtd_mat = c2.number_input("Quantidade*", min_value=0.1, step=1.0)
-                            if tipo == "ENTRADA":
-                                matr, fin, aut = None, None, None
-                            else:
-                                c3, c4, c5 = st.columns(3)
-                                matr = c3.text_input("Matrícula*", placeholder="Ex: VIP101")
-                                fin = c4.text_input("Finalidade*", placeholder="Ex: Montagem")
-                                aut = c5.text_input("Autorizador*", placeholder="Ex: Eng. Carlos")
-                            if st.form_submit_button("Confirmar Movimentação", type="primary"):
-                                try:
-                                    registrar_movimentacao_material(
-                                        obra_ativa, cod_mat, tipo, qtd_mat,
-                                        user["username"], matr, fin, aut
-                                    )
-                                    st.success("Movimentação registrada!")
-                                    st.rerun()
-                                except ErroRegraNegocio as e:
-                                    st.error(str(e))
-
-        with tab_cad_exc:
-            if not obra_ativa:
-                st.info("Selecione uma obra específica no menu lateral.")
-            else:
-                col_c, col_e = st.columns([1.5, 1])
-                with col_c:
-                    with st.container(border=True):
-                        st.subheader("Cadastrar Novo Material")
-                        with st.form("form_cad_mat"):
-                            c1, c2 = st.columns([1, 2])
-                            cod = c1.text_input("Código*", placeholder="Ex: MAT-010")
-                            desc = c2.text_input("Descrição*", placeholder="Ex: Chave 19mm")
-                            c3, c4, c5 = st.columns(3)
-                            un = c3.text_input("Unidade*", placeholder="un / m / kg")
-                            minimo = c4.number_input("Estoque Mínimo*", min_value=0.0, step=1.0)
-                            saldo_ini = c5.number_input("Saldo Inicial", min_value=0.0, step=1.0)
-                            if st.form_submit_button(
-                                "Cadastrar Material", type="primary", use_container_width=True
-                            ):
-                                try:
-                                    cadastrar_material_obra(
-                                        MaterialObra(obra_ativa, cod, desc, un, minimo, saldo_ini)
-                                    )
-                                    st.success("Material cadastrado!")
-                                    st.rerun()
-                                except ErroRegraNegocio as e:
-                                    st.error(str(e))
-                with col_e:
-                    with st.container(border=True):
-                        st.subheader("Excluir Material")
-                        conn = conectar()
-                        mats_exc = conn.execute(
-                            "SELECT codigo, descricao FROM materiais "
-                            "WHERE obra_codigo = ? ORDER BY codigo",
-                            (obra_ativa,),
-                        ).fetchall()
-                        conn.close()
-                        if not mats_exc:
-                            st.info("Nenhum material para excluir.")
-                        else:
-                            mapa_exc = {
-                                m["codigo"]: f"{m['codigo']} — {m['descricao']}"
-                                for m in mats_exc
-                            }
-                            cod_del = st.selectbox(
-                                "Material:",
-                                list(mapa_exc.keys()),
-                                format_func=lambda k: mapa_exc[k],
-                            )
-                            ok_del = st.checkbox("Confirmo a exclusão permanente.")
-                            if st.button("Excluir Material", type="primary", use_container_width=True):
-                                if not ok_del:
-                                    st.warning("Marque a confirmação acima.")
-                                else:
-                                    try:
-                                        excluir_material_obra(obra_ativa, cod_del)
-                                        st.success("Material excluído!")
-                                        st.rerun()
-                                    except ErroRegraNegocio as e:
-                                        st.error(str(e))
-
-        with tab_hist:
-            conn = conectar()
-            if obra_ativa:
-                hist = conn.execute(
-                    "SELECT data_hora AS Data, tipo AS Tipo, material_codigo AS Código, "
-                    "quantidade AS Qtd, matricula_colaborador AS Matrícula, "
-                    "finalidade AS Finalidade, autorizador AS Autorizador, "
-                    "usuario_responsavel AS Operador "
-                    "FROM movimentacoes_materiais WHERE obra_codigo = ? ORDER BY id DESC LIMIT 100",
-                    (obra_ativa,),
-                ).fetchall()
-            else:
-                hist = conn.execute(
-                    "SELECT obra_codigo AS Obra, data_hora AS Data, tipo AS Tipo, "
-                    "material_codigo AS Código, quantidade AS Qtd, "
-                    "matricula_colaborador AS Matrícula, finalidade AS Finalidade, "
-                    "autorizador AS Autorizador, usuario_responsavel AS Operador "
-                    "FROM movimentacoes_materiais ORDER BY id DESC LIMIT 100"
-                ).fetchall()
-            conn.close()
-            st.dataframe([dict(h) for h in hist], use_container_width=True, hide_index=True)
-
-    elif menu == "Controle de EPIs":
-        tab_ent, tab_est_epi, tab_cad_epi, tab_matriz = st.tabs([
-            "Entrega e Validade",
-            "Estoque e Entrada de EPI",
-            "Cadastrar Tipo de EPI",
-            "Matriz Função x EPI",
-        ])
-
-        with tab_ent:
-            col_esq, col_dir = st.columns([1, 1.3])
-            with col_esq:
-                with st.container(border=True):
-                    st.subheader("Consultar Pendências")
-                    matr_c = st.text_input("Matrícula", placeholder="Ex: VIP101")
-                    if st.button("Verificar Obrigatoriedade", use_container_width=True):
-                        try:
-                            res = verificar_pendencias_epi(obra_ativa, matr_c)
-                            st.write(f"**Nome:** {res['nome']} ({res['situacao'].upper()})")
-                            st.write(f"**Função:** {res['funcao']}")
-                            if res["pendentes"]:
-                                st.warning(f"**Pendentes:** {', '.join(res['pendentes'])}")
-                            else:
-                                st.success("Todos os EPIs obrigatórios em dia!")
-                        except ErroRegraNegocio as e:
-                            st.error(str(e))
-            with col_dir:
-                with st.container(border=True):
-                    st.subheader("Registrar Entrega de EPI")
-                    if not obra_ativa:
-                        st.info("Selecione uma obra específica no menu lateral.")
-                    else:
-                        with st.form("form_entrega_epi"):
-                            c1, c2, c3 = st.columns([1.2, 1.2, 0.8])
-                            matr_e = c1.text_input("Matrícula*", placeholder="VIP101")
-                            cod_e = c2.text_input("Código EPI*", placeholder="EPI-01")
-                            qtd_e = c3.number_input("Qtd*", min_value=1, step=1, value=1)
-                            if st.form_submit_button(
-                                "Confirmar Entrega", type="primary", use_container_width=True
-                            ):
-                                try:
-                                    registrar_entrega_epi(
-                                        obra_ativa, matr_e, cod_e, int(qtd_e), user["username"]
-                                    )
-                                    st.success("Entrega registrada!")
-                                    st.rerun()
-                                except ErroRegraNegocio as e:
-                                    st.error(str(e))
-            st.subheader("Controle de Vencimentos")
-            lista_epi = []
-            for a in avaliar_alertas_epi(obra_ativa):
-                item_e = {
-                    "Matrícula": a["matricula"],
-                    "Colaborador": a["colaborador"],
-                    "EPI": a["epi"],
-                    "CA": a["ca"],
-                    "Previsão Troca": a["data_troca"],
-                    "Dias Restantes": a["dias_restantes"],
-                    "Situação": a["status"],
-                }
-                if eh_master and not obra_ativa:
-                    item_e = {"Obra": a["obra_codigo"], **item_e}
-                lista_epi.append(item_e)
-            st.dataframe(lista_epi, use_container_width=True, hide_index=True)
-
-        with tab_est_epi:
-            c_form, c_tab = st.columns([1, 2])
-            with c_form:
-                with st.container(border=True):
-                    st.subheader("Entrada de EPI")
-                    if not obra_ativa:
-                        st.info("Selecione uma obra no menu lateral.")
-                    else:
-                        with st.form("form_compra_epi"):
-                            cod_in = st.text_input("Código EPI*", placeholder="EPI-01")
-                            qtd_in = st.number_input("Quantidade*", min_value=1, step=1)
-                            if st.form_submit_button(
-                                "Adicionar ao Estoque", type="primary", use_container_width=True
-                            ):
-                                try:
-                                    registrar_entrada_epi(obra_ativa, cod_in, int(qtd_in))
-                                    st.success("Saldo atualizado!")
-                                    st.rerun()
-                                except ErroRegraNegocio as e:
-                                    st.error(str(e))
-            with c_tab:
-                conn = conectar()
-                if obra_ativa:
-                    epis_est = conn.execute(
-                        "SELECT codigo AS Código, descricao AS Descrição, ca AS CA, "
-                        "prazo_troca_dias AS Validade_Dias, quantidade_disponivel AS Disponível "
-                        "FROM epis WHERE obra_codigo = ? ORDER BY codigo",
-                        (obra_ativa,),
-                    ).fetchall()
-                else:
-                    epis_est = conn.execute(
-                        "SELECT obra_codigo AS Obra, codigo AS Código, descricao AS Descrição, "
-                        "ca AS CA, prazo_troca_dias AS Validade_Dias, "
-                        "quantidade_disponivel AS Disponível FROM epis ORDER BY obra_codigo, codigo"
-                    ).fetchall()
-                conn.close()
-                st.dataframe([dict(r) for r in epis_est], use_container_width=True, hide_index=True)
-
-        with tab_cad_epi:
-            if not obra_ativa:
-                st.info("Selecione uma obra específica no menu lateral.")
-            else:
-                with st.container(border=True):
-                    st.subheader("Cadastrar Novo Tipo de EPI")
-                    with st.form("form_cad_epi"):
-                        c1, c2, c3, c4, c5 = st.columns([1, 2.2, 1.1, 1.1, 1])
-                        cod = c1.text_input("Código*", placeholder="EPI-06")
-                        desc = c2.text_input("Descrição*", placeholder="Cinto Paraquedista")
-                        ca = c3.text_input("CA*", placeholder="CA-35120")
-                        dias = c4.number_input("Validade (Dias)*", min_value=1, step=30, value=180)
-                        qtd_i = c5.number_input("Saldo Inicial", min_value=0, step=1, value=0)
-                        if st.form_submit_button("Cadastrar EPI", type="primary"):
-                            try:
-                                cadastrar_epi_obra(
-                                    EpiObra(obra_ativa, cod, desc, ca, int(dias), int(qtd_i))
-                                )
-                                st.success("EPI cadastrado!")
-                                st.rerun()
-                            except ErroRegraNegocio as e:
-                                st.error(str(e))
-
-        with tab_matriz:
-            if not obra_ativa:
-                st.info("Selecione uma obra específica no menu lateral.")
-            else:
-                with st.container(border=True):
-                    st.subheader("Vincular EPI Obrigatório por Função")
-                    with st.form("form_matriz"):
-                        c1, c2 = st.columns(2)
-                        func = c1.text_input("Função*", placeholder="Ex: Soldador")
-                        epi_c = c2.text_input("Código EPI*", placeholder="Ex: EPI-01")
-                        if st.form_submit_button("Salvar Regra", type="primary"):
-                            if func.strip() and epi_c.strip():
-                                associar_funcao_epi(obra_ativa, func, epi_c)
-                                st.success("Regra salva!")
-                                st.rerun()
-                conn = conectar()
-                m_rows = conn.execute(
-                    "SELECT funcao AS Função, epi_codigo AS EPI "
-                    "FROM funcao_epi WHERE obra_codigo = ? ORDER BY funcao",
-                    (obra_ativa,),
-                ).fetchall()
-                conn.close()
-                st.dataframe([dict(m) for m in m_rows], use_container_width=True, hide_index=True)
-
-    elif menu == "Colaboradores":
-        col_cad, col_st = st.columns([2, 1])
-        with col_cad:
-            with st.container(border=True):
-                st.subheader("Cadastrar Trabalhador")
-                if not obra_ativa:
-                    st.info("Selecione uma obra específica no menu lateral.")
-                else:
-                    with st.form("form_colab"):
-                        c1, c2 = st.columns([1, 2])
-                        mat = c1.text_input("Matrícula*", placeholder="VIP105")
-                        nome = c2.text_input("Nome Completo*")
-                        c3, c4 = st.columns(2)
-                        setor = c3.text_input("Setor*", placeholder="Montagem")
-                        funcao = c4.text_input("Função*", placeholder="Soldador")
-                        if st.form_submit_button("Cadastrar Trabalhador", type="primary"):
-                            try:
-                                hoje = datetime.now().strftime("%Y-%m-%d")
-                                cadastrar_colaborador(
-                                    Colaborador(mat, obra_ativa, nome, setor, funcao, hoje, "ativo")
-                                )
-                                st.success("Trabalhador cadastrado!")
-                                st.rerun()
-                            except ErroRegraNegocio as e:
-                                st.error(str(e))
-        with col_st:
-            with st.container(border=True):
-                st.subheader("Ativar / Inativar")
-                mat_alt = st.text_input("Matrícula", placeholder="Ex: VIP103")
-                if st.button("Alternar Status", use_container_width=True):
-                    try:
-                        nova = alterar_situacao_colaborador(mat_alt, obra_ativa)
-                        st.success(f"Status alterado para {nova.upper()}!")
-                        st.rerun()
-                    except ErroRegraNegocio as e:
-                        st.error(str(e))
-
-        conn = conectar()
-        if obra_ativa:
-            colabs = conn.execute(
-                "SELECT * FROM colaboradores WHERE obra_codigo = ? ORDER BY matricula",
-                (obra_ativa,),
-            ).fetchall()
-        else:
-            colabs = conn.execute(
-                "SELECT * FROM colaboradores ORDER BY obra_codigo, matricula"
-            ).fetchall()
-        conn.close()
-        lista_col = []
-        for c in colabs:
-            item_c = {
-                "Matrícula": c["matricula"],
-                "Nome": c["nome"],
-                "Setor": c["setor"],
-                "Função": c["funcao"],
-                "Admissão": c["data_admissao"],
-                "Situação": c["situacao"].upper(),
-            }
-            if eh_master and not obra_ativa:
-                item_c = {"Obra": c["obra_codigo"], **item_c}
-            lista_col.append(item_c)
-        st.dataframe(lista_col, use_container_width=True, hide_index=True)
-
-    elif menu == "Obras e Acessos" and eh_master:
-        c_obra, c_usr = st.columns(2)
-        with c_obra:
-            with st.container(border=True):
-                st.subheader("Cadastrar Nova Obra")
-                with st.form("form_nova_obra"):
-                    cod_o = st.text_input("Código da Obra*", placeholder="Ex: OBRA-03")
-                    nome_o = st.text_input("Nome do Contrato*", placeholder="Ex: Parada UPGN")
-                    loc_o = st.text_input("Cidade / Estado*", placeholder="Ex: Natal / RN")
-                    if st.form_submit_button("Criar Obra", type="primary", use_container_width=True):
-                        try:
-                            cadastrar_obra(Obra(cod_o, nome_o, loc_o))
-                            st.success(f"Obra {cod_o.upper()} cadastrada!")
-                            st.rerun()
-                        except ErroRegraNegocio as e:
-                            st.error(str(e))
-        with c_usr:
-            with st.container(border=True):
-                st.subheader("Criar Login de Acesso")
-                obras_lista = listar_obras(apenas_ativas=True)
-                mapa_obras = {o["codigo"]: f"{o['codigo']} - {o['nome']}" for o in obras_lista}
-                with st.form("form_novo_usr"):
-                    u_login = st.text_input("Login*", placeholder="Ex: almox_obra3")
-                    u_senha = st.text_input("Senha*", type="password")
-                    u_perf = st.selectbox("Tipo de Acesso", ["obra", "master"])
-                    u_obra = st.selectbox(
-                        "Obra Vinculada",
-                        list(mapa_obras.keys()),
-                        format_func=lambda k: mapa_obras[k],
-                    )
-                    if st.form_submit_button(
-                        "Criar Acesso", type="primary", use_container_width=True
-                    ):
-                        try:
-                            cadastrar_usuario_sistema(u_login, u_senha, u_perf, u_obra)
-                            st.success(f"Login '{u_login}' criado!")
-                            st.rerun()
-                        except ErroRegraNegocio as e:
-                            st.error(str(e))
-
-        col_t1, col_t2 = st.columns(2)
-        with col_t1:
-            st.subheader("Obras Cadastradas na Vipetro")
-            st.dataframe(listar_obras(apenas_ativas=False), use_container_width=True, hide_index=True)
-        with col_t2:
-            st.subheader("Usuários Cadastrados")
-            conn = conectar()
-            usrs = conn.execute(
-                "SELECT username AS Login, perfil AS Perfil, "
-                "COALESCE(obra_codigo, 'TODAS') AS Obra FROM usuarios ORDER BY id"
-            ).fetchall()
-            conn.close()
-            st.dataframe([dict(u) for u in usrs], use_container_width=True, hide_index=True)
+                    st.error("Usuário ou senha inválidos.")
 
 
-if st.session_state.usuario_logado is None:
+if "usuario_logado" not in st.session_state:
     tela_login()
-else:
-    tela_principal()
+    st.stop()
+
+user = st.session_state["usuario_logado"]
+
+# ===================== ESTILO PRINCIPAL (SIDEBAR LIMPA + LOGO TOPO ESQUERDO) =====================
+st.markdown(
+    """
+    <style>
+    .stAppDeployButton, #MainMenu, footer { display: none !important; }
+    .stApp { background-color: #F4F7FB; }
+
+    section[data-testid="stSidebar"] {
+        background: linear-gradient(180deg, #0B1F3A 0%, #102A4C 100%);
+        border-right: 1px solid #1E3A5F;
+    }
+    section[data-testid="stSidebar"] > div:first-child {
+        padding-top: 1.1rem !important;
+    }
+    section[data-testid="stSidebar"] .stMarkdown p,
+    section[data-testid="stSidebar"] .stMarkdown span,
+    section[data-testid="stSidebar"] label[data-testid="stWidgetLabel"] p {
+        color: #E2E8F0 !important;
+    }
+
+    .sidebar-logo-box {
+        background-color: #FFFFFF;
+        padding: 12px 14px;
+        border-radius: 8px;
+        text-align: center;
+        margin-bottom: 14px;
+        box-shadow: 0 3px 10px rgba(0, 0, 0, 0.22);
+    }
+
+    .sidebar-user-card {
+        background: rgba(255, 255, 255, 0.07);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        border-radius: 8px;
+        padding: 12px 14px;
+        margin-bottom: 12px;
+    }
+    .sidebar-user-name {
+        color: #FFFFFF;
+        font-weight: 700;
+        font-size: 0.95rem;
+        margin-bottom: 4px;
+    }
+    .sidebar-user-role {
+        display: inline-block;
+        background-color: #1649B8;
+        color: #FFFFFF;
+        font-size: 0.72rem;
+        font-weight: 700;
+        letter-spacing: 0.8px;
+        padding: 2px 8px;
+        border-radius: 4px;
+    }
+
+    section[data-testid="stSidebar"] div[data-baseweb="select"] > div {
+        background-color: #FFFFFF !important;
+        border-radius: 6px !important;
+        border: none !important;
+    }
+    section[data-testid="stSidebar"] div[data-baseweb="select"] span,
+    section[data-testid="stSidebar"] div[data-baseweb="select"] div {
+        color: #0F172A !important;
+        font-weight: 600 !important;
+    }
+
+    section[data-testid="stSidebar"] div[role="radiogroup"] {
+        gap: 4px;
+    }
+    section[data-testid="stSidebar"] div[role="radiogroup"] label {
+        background-color: transparent;
+        padding: 9px 12px;
+        border-radius: 6px;
+        border-left: 3px solid transparent;
+        transition: background-color 0.15s ease;
+    }
+    section[data-testid="stSidebar"] div[role="radiogroup"] label:hover {
+        background-color: rgba(255, 255, 255, 0.08);
+    }
+    section[data-testid="stSidebar"] div[role="radiogroup"] label[data-checked="true"],
+    section[data-testid="stSidebar"] div[role="radiogroup"] label:has(input:checked) {
+        background-color: rgba(22, 73, 184, 0.45);
+        border-left: 3px solid #38BDF8;
+    }
+    section[data-testid="stSidebar"] div[role="radiogroup"] label p {
+        color: #F8FAFC !important;
+        font-size: 0.95rem !important;
+        font-weight: 500 !important;
+    }
+    section[data-testid="stSidebar"] div[role="radiogroup"] label:has(input:checked) p {
+        color: #FFFFFF !important;
+        font-weight: 700 !important;
+    }
+
+    section[data-testid="stSidebar"] .stButton > button {
+        background-color: rgba(255, 255, 255, 0.10) !important;
+        color: #FFFFFF !important;
+        border: 1px solid rgba(255, 255, 255, 0.25) !important;
+        border-radius: 6px !important;
+        font-weight: 600 !important;
+    }
+    section[data-testid="stSidebar"] .stButton > button:hover {
+        background-color: #DC2626 !important;
+        border-color: #DC2626 !important;
+        color: #FFFFFF !important;
+    }
+
+    .vipetro-header {
+        background: linear-gradient(90deg, #0B1F3A 0%, #1649B8 100%);
+        padding: 1.2rem 1.8rem;
+        border-radius: 10px;
+        color: #FFFFFF;
+        margin-bottom: 1.3rem;
+        box-shadow: 0 4px 12px rgba(11, 31, 58, 0.12);
+    }
+    .vipetro-header h1 {
+        margin: 0;
+        font-size: 1.45rem;
+        font-weight: 700;
+        color: #FFFFFF;
+    }
+    .vipetro-header p {
+        margin: 0.25rem 0 0 0;
+        font-size: 0.88rem;
+        color: #DBEAFE;
+    }
+
+    .kpi-card {
+        background: #FFFFFF;
+        padding: 16px 18px;
+        border-radius: 10px;
+        border: 1px solid #E2E8F0;
+        border-left: 5px solid #1649B8;
+        box-shadow: 0 2px 8px rgba(15, 39, 68, 0.05);
+        margin-bottom: 12px;
+    }
+    .kpi-title {
+        font-size: 0.78rem;
+        color: #64748B;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+    }
+    .kpi-value {
+        font-size: 1.55rem;
+        color: #0F172A;
+        font-weight: 800;
+        margin-top: 4px;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+# ===================== SIDEBAR =====================
+with st.sidebar:
+    if LOGO_B64:
+        st.markdown(
+            f'<div class="sidebar-logo-box"><img src="data:image/png;base64,{LOGO_B64}" style="max-height:56px;width:auto;"></div>',
+            unsafe_allow_html=True,
+        )
+    else:
+        st.markdown(
+            '<div class="sidebar-logo-box"><span style="font-weight:900;font-size:1.3rem;color:#0B1F3A;">VIPETRO</span></div>',
+            unsafe_allow_html=True,
+        )
+
+    st.markdown(
+        f"""
+        <div class="sidebar-user-card">
+            <div class="sidebar-user-name">{user['nome']}</div>
+            <span class="sidebar-user-role">PERFIL {user['perfil'].upper()}</span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    obras = listar_obras()
+    if user["perfil"] == "master":
+        opcoes_obra = {"Todas as Obras (Geral)": None}
+        for o in obras:
+            opcoes_obra[f"{o['codigo']} - {o['nome']}"] = o["id"]
+        obra_label = st.selectbox("Unidade / Obra", list(opcoes_obra.keys()))
+        obra_filtro_id = opcoes_obra[obra_label]
+        subtitulo_unidade = obra_label
+    else:
+        obra_filtro_id = user["obra_id"]
+        subtitulo_unidade = user["obra_nome"]
+        st.markdown(
+            f"<div style='font-size:0.85rem;color:#CBD5E1;margin-bottom:8px;'>Unidade: <strong style='color:#FFFFFF;'>{user['obra_nome']}</strong></div>",
+            unsafe_allow_html=True,
+        )
+
+    st.markdown("<hr style='border-color:rgba(255,255,255,0.14);margin:10px 0;'>", unsafe_allow_html=True)
+
+    paginas = [
+        "Dashboard Gerencial",
+        "Materiais e Estoque",
+        "Financeiro",
+        "Controle de EPIs",
+        "Equipamentos e Ferramentas",
+        "Colaboradores",
+    ]
+    if user["perfil"] == "master":
+        paginas.append("Obras e Acessos")
+
+    pagina = st.radio("Menu Principal", paginas, label_visibility="collapsed")
+
+    st.markdown("<hr style='border-color:rgba(255,255,255,0.14);margin:14px 0;'>", unsafe_allow_html=True)
+    if st.button("Sair do Sistema", use_container_width=True):
+        del st.session_state["usuario_logado"]
+        st.rerun()
+
+
+def selecionar_obra_acao(chave: str) -> int | None:
+    if user["perfil"] == "obra":
+        return user["obra_id"]
+    if obra_filtro_id is not None:
+        return obra_filtro_id
+    if not obras:
+        st.warning("Cadastre uma obra primeiro.")
+        return None
+    mapa = {f"{o['codigo']} - {o['nome']}": o["id"] for o in obras}
+    esc = st.selectbox("Selecione a Obra", list(mapa.keys()), key=chave)
+    return mapa[esc]
+
+
+st.markdown(
+    f"""
+    <div class="vipetro-header">
+        <h1>{pagina}</h1>
+        <p>Unidade: {subtitulo_unidade} • Operador: {user['nome']}</p>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
+
+# ===================== 1. DASHBOARD GERENCIAL =====================
+if pagina == "Dashboard Gerencial":
+    alertas = obter_alertas(obra_filtro_id)
+    fin = resumo_financeiro_materiais(obra_filtro_id)
+    eqps = listar_movimentacoes_equipamentos(obra_filtro_id, status="EM USO")
+
+    render_kpi_cards([
+        ("Valor Total em Estoque", formatar_moeda(fin["valor_total_estoque"])),
+        ("Materiais Críticos", str(len(alertas["materiais_criticos"]))),
+        ("EPIs Vencidos", str(len(alertas["epis_vencidos"]))),
+        ("Equipamentos em Uso", str(len(eqps))),
+    ])
+
+    st.subheader("Alertas Ativos")
+    t1, t2, t3 = st.tabs([
+        "Materiais Abaixo do Mínimo",
+        "EPIs Vencidos / A Vencer",
+        "Colaboradores sem EPI Obrigatório",
+    ])
+    with t1:
+        df_mc = pd.DataFrame(alertas["materiais_criticos"])
+        if not df_mc.empty:
+            st.dataframe(df_mc, use_container_width=True, hide_index=True)
+        else:
+            st.success("Nenhum material abaixo do estoque mínimo.")
+    with t2:
+        df_ev = pd.DataFrame(alertas["epis_vencidos"] + alertas["epis_a_vencer"])
+        if not df_ev.empty:
+            st.dataframe(df_ev, use_container_width=True, hide_index=True)
+        else:
+            st.success("Nenhum EPI vencido ou próximo do vencimento.")
+    with t3:
+        df_so = pd.DataFrame(alertas["sem_epi_obrigatorio"])
+        if not df_so.empty:
+            st.dataframe(df_so, use_container_width=True, hide_index=True)
+        else:
+            st.success("Todos os colaboradores estão com os EPIs obrigatórios entregues.")
+
+
+# ===================== 2. MATERIAIS E ESTOQUE =====================
+elif pagina == "Materiais e Estoque":
+    mats = listar_materiais(obra_filtro_id)
+    valor_total_mat = sum(float(m["valor_total"] or 0) for m in mats)
+    criticos_mat = sum(1 for m in mats if float(m["quantidade_atual"]) <= float(m["estoque_minimo"]))
+
+    render_kpi_cards([
+        ("Valor Total em Estoque", formatar_moeda(valor_total_mat)),
+        ("Materiais Cadastrados", str(len(mats))),
+        ("Abaixo do Estoque Mínimo", str(criticos_mat)),
+    ])
+
+    aba1, aba2, aba3, aba4, aba5 = st.tabs([
+        "Estoque Atual",
+        "Cadastrar / Excluir Material",
+        "Entrada / Saída",
+        "Ajuste de Inventário",
+        "Relatório por Período",
+    ])
+
+    with aba1:
+        if mats:
+            df = pd.DataFrame(mats)[
+                ["obra_nome", "codigo", "nome", "categoria", "unidade", "quantidade_atual", "estoque_minimo", "valor_unitario", "valor_total"]
+            ]
+            df.columns = [
+                "Obra", "Código", "Material", "Categoria", "Unid.",
+                "Qtd. Atual", "Est. Mínimo", "Valor Unit. (R$)", "Valor Total (R$)",
+            ]
+            st.dataframe(df, use_container_width=True, hide_index=True)
+        else:
+            st.info("Nenhum material cadastrado.")
+
+    with aba2:
+        col_cad, col_exc = st.columns(2)
+        with col_cad:
+            st.subheader("Novo Material")
+            obra_id_cad = selecionar_obra_acao("mat_cad_obra")
+            with st.form("form_cad_mat"):
+                codigo = st.text_input("Código", placeholder="Ex: MAT-010")
+                nome = st.text_input("Nome do Material")
+                categoria = st.text_input("Categoria", placeholder="Civil, Elétrica, Solda...")
+                unidade = st.text_input("Unidade", value="UN")
+                c_a, c_b, c_c = st.columns(3)
+                qtd_ini = c_a.number_input("Qtd. Inicial", min_value=0.0, step=1.0)
+                est_min = c_b.number_input("Est. Mínimo", min_value=0.0, step=1.0)
+                val_unit = c_c.number_input("Valor Unit. (R$)", min_value=0.0, step=0.50, format="%.2f")
+                if st.form_submit_button("Cadastrar Material", type="primary"):
+                    try:
+                        cadastrar_material(
+                            obra_id_cad, codigo, nome, categoria, unidade, qtd_ini, est_min, val_unit, user["nome"]
+                        )
+                        st.success("Material cadastrado com sucesso!")
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Erro: {e}")
+
+        with col_exc:
+            st.subheader("Excluir Material")
+            if mats:
+                op_exc = {
+                    f"{m['obra_nome']} | {m['codigo']} - {m['nome']} (Saldo: {m['quantidade_atual']})": m
+                    for m in mats
+                }
+                esc_exc = st.selectbox("Selecione o material para excluir", list(op_exc.keys()))
+                confirmar = st.checkbox("Confirmo que desejo excluir este material e seu histórico.")
+                if st.button("Excluir Material", type="secondary", disabled=not confirmar):
+                    try:
+                        m_sel = op_exc[esc_exc]
+                        excluir_material(m_sel["id"], None if user["perfil"] == "master" else user["obra_id"])
+                        st.success("Material excluído com sucesso!")
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Erro: {e}")
+            else:
+                st.info("Nenhum material disponível para exclusão.")
+
+    with aba3:
+        st.subheader("Registrar Entrada ou Saída")
+        obra_id_mov = selecionar_obra_acao("mat_mov_obra")
+        mats_mov = listar_materiais(obra_id_mov) if obra_id_mov else []
+        if mats_mov:
+            op_mov = {
+                f"{m['codigo']} - {m['nome']} (Atual: {m['quantidade_atual']} {m['unidade']} | Unit: {formatar_moeda(m['valor_unitario'])})": m
+                for m in mats_mov
+            }
+            mat_sel_label = st.selectbox("Material", list(op_mov.keys()))
+            mat_sel = op_mov[mat_sel_label]
+            tipo_mov = st.radio("Tipo de Movimentação", ["ENTRADA", "SAIDA"], horizontal=True)
+            with st.form("form_mov_mat"):
+                qtd_mov = st.number_input("Quantidade", min_value=0.01, step=1.0)
+                val_unit_mov = None
+                if tipo_mov == "ENTRADA":
+                    val_unit_mov = st.number_input(
+                        "Valor Unitário na Entrada (R$) — deixe 0 para manter o atual",
+                        min_value=0.0,
+                        value=float(mat_sel["valor_unitario"] or 0.0),
+                        step=0.50,
+                        format="%.2f",
+                    )
+                obs_mov = st.text_input("Observação (NF, frente de serviço, solicitante...)")
+                if st.form_submit_button("Registrar Movimentação", type="primary"):
+                    try:
+                        movimentar_material(
+                            obra_id_mov, mat_sel["id"], tipo_mov, qtd_mov, user["nome"], obs_mov, val_unit_mov
+                        )
+                        st.success(f"{tipo_mov} registrada com sucesso!")
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Erro: {e}")
+        else:
+            st.info("Cadastre materiais nesta obra primeiro.")
+
+    with aba4:
+        st.subheader("Ajuste de Estoque (Inventário Real)")
+        st.caption("Utilize esta opção quando a contagem física divergir da quantidade registrada no sistema.")
+        obra_id_aj = selecionar_obra_acao("mat_aj_obra")
+        mats_aj = listar_materiais(obra_id_aj) if obra_id_aj else []
+        if mats_aj:
+            op_aj = {f"{m['codigo']} - {m['nome']} (No sistema: {m['quantidade_atual']} {m['unidade']})": m for m in mats_aj}
+            aj_label = st.selectbox("Material para ajustar", list(op_aj.keys()))
+            mat_aj = op_aj[aj_label]
+            with st.form("form_ajuste_mat"):
+                qtd_real = st.number_input(
+                    "Quantidade Real Encontrada",
+                    min_value=0.0,
+                    value=float(mat_aj["quantidade_atual"]),
+                    step=1.0,
+                )
+                motivo = st.text_area(
+                    "Motivo do Ajuste (obrigatório)",
+                    placeholder="Ex: Divergência de inventário mensal / perda / erro de contagem anterior",
+                )
+                if st.form_submit_button("Confirmar Ajuste", type="primary"):
+                    try:
+                        ajustar_estoque_material(obra_id_aj, mat_aj["id"], qtd_real, user["nome"], motivo)
+                        st.success("Ajuste registrado e estoque atualizado!")
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Erro: {e}")
+        else:
+            st.info("Nenhum material encontrado.")
+
+    with aba5:
+        st.subheader("Relatório de Entradas, Saídas e Ajustes")
+        f1, f2, f3 = st.columns(3)
+        dt_ini = f1.date_input("Data Inicial", value=date.today() - timedelta(days=30), key="mat_dt_ini")
+        dt_fim = f2.date_input("Data Final", value=date.today(), key="mat_dt_fim")
+        tipo_f = f3.selectbox("Tipo", ["TODOS", "ENTRADA", "SAIDA", "AJUSTE"], key="mat_tipo_f")
+
+        movs = listar_movimentacoes_materiais(obra_filtro_id, dt_ini.isoformat(), dt_fim.isoformat(), tipo_f)
+        if movs:
+            df_m = pd.DataFrame(movs)
+            st.dataframe(df_m, use_container_width=True, hide_index=True)
+            csv_bytes = df_m.to_csv(index=False).encode("utf-8-sig")
+            st.download_button("Baixar Relatório CSV", csv_bytes, file_name="relatorio_materiais.csv", mime="text/csv")
+        else:
+            st.info("Nenhuma movimentação encontrada no período selecionado.")
+
+
+# ===================== 3. FINANCEIRO (GERAL E POR OBRA) =====================
+elif pagina == "Financeiro":
+    if user["perfil"] == "master":
+        opcoes_fin = {"Visão Geral (Todas as Obras)": None}
+        for o in obras:
+            opcoes_fin[f"{o['codigo']} - {o['nome']}"] = o["id"]
+
+        chaves_fin = list(opcoes_fin.keys())
+        idx_padrao = 0
+        if obra_filtro_id is not None:
+            for idx, k in enumerate(chaves_fin):
+                if opcoes_fin[k] == obra_filtro_id:
+                    idx_padrao = idx
+                    break
+
+        visao_fin_label = st.selectbox("Escopo da Análise Financeira", chaves_fin, index=idx_padrao)
+        obra_fin_id = opcoes_fin[visao_fin_label]
+    else:
+        obra_fin_id = user["obra_id"]
+
+    fin = resumo_financeiro_materiais(obra_fin_id)
+    ranking = fin["materiais_ranking"]
+    maior_peso = f"{ranking[0]['nome']} ({ranking[0]['peso_percentual']:.1f}%)" if ranking and fin["valor_total_estoque"] > 0 else "-"
+
+    render_kpi_cards([
+        ("Valor Total em Estoque", formatar_moeda(fin["valor_total_estoque"])),
+        ("Total de Itens Avaliados", str(fin["total_itens"])),
+        ("Maior Peso de Custo", maior_peso),
+    ])
+
+    if obra_fin_id is None and fin["resumo_por_obra"]:
+        st.subheader("Consolidado Financeiro por Obra")
+        df_obras_fin = pd.DataFrame(fin["resumo_por_obra"])
+        df_obras_fin.columns = ["Obra", "Qtd. de Materiais", "Valor em Estoque (R$)", "Participação (%)"]
+        df_obras_fin["Participação (%)"] = df_obras_fin["Participação (%)"].round(2)
+
+        c_tab, c_graf = st.columns([1.2, 1])
+        with c_tab:
+            st.dataframe(df_obras_fin, use_container_width=True, hide_index=True)
+        with c_graf:
+            if df_obras_fin["Valor em Estoque (R$)"].sum() > 0:
+                chart_obra = (
+                    alt.Chart(df_obras_fin)
+                    .mark_bar(color="#1649B8")
+                    .encode(
+                        x=alt.X("Valor em Estoque (R$):Q", title="Valor em Estoque (R$)"),
+                        y=alt.Y("Obra:N", sort="-x", title=None),
+                        tooltip=["Obra", "Qtd. de Materiais", "Valor em Estoque (R$)", "Participação (%)"],
+                    )
+                    .properties(height=220)
+                )
+                st.altair_chart(chart_obra, use_container_width=True)
+        st.divider()
+
+    if ranking:
+        df_fin = pd.DataFrame(ranking)[
+            ["obra_nome", "codigo", "nome", "quantidade_atual", "unidade", "valor_unitario", "valor_total", "peso_percentual"]
+        ]
+        df_fin.columns = [
+            "Obra", "Código", "Material", "Qtd. Atual", "Unid.",
+            "Valor Unit. (R$)", "Valor Total (R$)", "Peso no Custo (%)",
+        ]
+        df_fin["Peso no Custo (%)"] = df_fin["Peso no Custo (%)"].round(2)
+
+        st.subheader("Ranking de Materiais por Peso de Custo (Maior para Menor)")
+        st.dataframe(df_fin, use_container_width=True, hide_index=True)
+
+        csv_fin = df_fin.to_csv(index=False).encode("utf-8-sig")
+        st.download_button("Baixar Relatório Financeiro CSV", csv_fin, file_name="financeiro_estoque.csv", mime="text/csv")
+
+        top10 = df_fin.head(10)
+        if not top10.empty and top10["Valor Total (R$)"].sum() > 0:
+            st.subheader("Top 10 Materiais por Valor em Estoque")
+            chart = (
+                alt.Chart(top10)
+                .mark_bar(color="#0B1F3A")
+                .encode(
+                    x=alt.X("Valor Total (R$):Q", title="Valor Total (R$)"),
+                    y=alt.Y("Material:N", sort="-x", title="Material"),
+                    tooltip=["Obra", "Material", "Qtd. Atual", "Valor Unit. (R$)", "Valor Total (R$)", "Peso no Custo (%)"],
+                )
+                .properties(height=360)
+            )
+            st.altair_chart(chart, use_container_width=True)
+    else:
+        st.info("Nenhum material cadastrado para análise financeira.")
+
+
+# ===================== 4. CONTROLE DE EPIs =====================
+elif pagina == "Controle de EPIs":
+    epis = listar_epis(obra_filtro_id)
+    total_unid_epi = sum(int(e["quantidade_atual"]) for e in epis)
+    criticos_epi = sum(1 for e in epis if int(e["quantidade_atual"]) <= int(e["estoque_minimo"]))
+
+    render_kpi_cards([
+        ("Tipos de EPI Cadastrados", str(len(epis))),
+        ("Unidades Disponíveis", str(total_unid_epi)),
+        ("EPIs Abaixo do Mínimo", str(criticos_epi)),
+    ])
+
+    e_aba1, e_aba2, e_aba3, e_aba4 = st.tabs([
+        "Estoque de EPIs",
+        "Cadastrar / Entrada",
+        "Entregar EPI / Função",
+        "Relatório Entrada e Saída",
+    ])
+
+    with e_aba1:
+        if epis:
+            st.dataframe(pd.DataFrame(epis), use_container_width=True, hide_index=True)
+        else:
+            st.info("Nenhum EPI cadastrado.")
+
+    with e_aba2:
+        col1, col2 = st.columns(2)
+        with col1:
+            st.subheader("Cadastrar Novo EPI")
+            obra_id_e = selecionar_obra_acao("epi_cad_obra")
+            with st.form("form_cad_epi"):
+                cod = st.text_input("Código", placeholder="EPI-01")
+                nome = st.text_input("Nome do EPI")
+                ca = st.text_input("Número do CA")
+                val_d = st.number_input("Validade (dias)", min_value=1, value=90)
+                qtd_i = st.number_input("Qtd. Inicial", min_value=0, value=10)
+                est_m = st.number_input("Estoque Mínimo", min_value=0, value=5)
+                if st.form_submit_button("Cadastrar EPI", type="primary"):
+                    try:
+                        cadastrar_epi(obra_id_e, cod, nome, ca, val_d, qtd_i, est_m, user["nome"])
+                        st.success("EPI cadastrado!")
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Erro: {e}")
+
+        with col2:
+            st.subheader("Entrada de Estoque de EPI")
+            obra_id_ee = selecionar_obra_acao("epi_ent_obra")
+            epis_ee = listar_epis(obra_id_ee) if obra_id_ee else []
+            if epis_ee:
+                op_ee = {f"{e['codigo']} - {e['nome']} (Atual: {e['quantidade_atual']})": e["id"] for e in epis_ee}
+                with st.form("form_entrada_epi"):
+                    e_sel = st.selectbox("EPI", list(op_ee.keys()))
+                    qtd_add = st.number_input("Quantidade de Entrada", min_value=1, value=10)
+                    obs_e = st.text_input("Observação (NF / fornecedor)")
+                    if st.form_submit_button("Registrar Entrada", type="primary"):
+                        try:
+                            entrada_estoque_epi(obra_id_ee, op_ee[e_sel], qtd_add, user["nome"], obs_e)
+                            st.success("Entrada de EPI registrada!")
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"Erro: {e}")
+
+    with e_aba3:
+        col1, col2 = st.columns(2)
+        with col1:
+            st.subheader("Entregar EPI ao Colaborador")
+            obra_id_de = selecionar_obra_acao("epi_del_obra")
+            colabs = listar_colaboradores(obra_id_de) if obra_id_de else []
+            epis_d = listar_epis(obra_id_de) if obra_id_de else []
+            if colabs and epis_d:
+                op_c = {f"{c['matricula']} - {c['nome']} ({c['funcao']})": c["id"] for c in colabs}
+                op_e = {f"{e['codigo']} - {e['nome']} (Disp: {e['quantidade_atual']})": e["id"] for e in epis_d}
+                with st.form("form_entregar_epi"):
+                    c_sel = st.selectbox("Colaborador", list(op_c.keys()))
+                    e_sel = st.selectbox("EPI", list(op_e.keys()))
+                    qtd = st.number_input("Quantidade", min_value=1, value=1)
+                    dt_ent = st.date_input("Data da Entrega", value=date.today())
+                    obs = st.text_input("Observação")
+                    if st.form_submit_button("Confirmar Entrega", type="primary"):
+                        try:
+                            entregar_epi(obra_id_de, op_c[c_sel], op_e[e_sel], qtd, dt_ent.isoformat(), obs, user["nome"])
+                            st.success("Entrega registrada!")
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"Erro: {e}")
+            else:
+                st.info("Cadastre colaboradores e EPIs nesta obra primeiro.")
+
+        with col2:
+            st.subheader("Vincular EPI Obrigatório por Função")
+            obra_id_vf = selecionar_obra_acao("epi_vf_obra")
+            epis_vf = listar_epis(obra_id_vf) if obra_id_vf else []
+            if epis_vf:
+                op_vf = {f"{e['codigo']} - {e['nome']}": e["id"] for e in epis_vf}
+                with st.form("form_vf"):
+                    funcao = st.text_input("Função", placeholder="Ex: Soldador")
+                    e_vf = st.selectbox("EPI Obrigatório", list(op_vf.keys()))
+                    if st.form_submit_button("Vincular"):
+                        try:
+                            vincular_epi_funcao(obra_id_vf, funcao, op_vf[e_vf])
+                            st.success("Vínculo salvo!")
+                        except Exception as e:
+                            st.error(f"Erro: {e}")
+
+    with e_aba4:
+        st.subheader("Relatório de Entradas e Saídas de EPI")
+        ef1, ef2, ef3 = st.columns(3)
+        edt_ini = ef1.date_input("Data Inicial", value=date.today() - timedelta(days=30), key="epi_dt_ini")
+        edt_fim = ef2.date_input("Data Final", value=date.today(), key="epi_dt_fim")
+        etipo = ef3.selectbox("Tipo", ["TODOS", "ENTRADA", "SAIDA"], key="epi_tipo_f")
+
+        movs_epi = listar_movimentacoes_epi(obra_filtro_id, edt_ini.isoformat(), edt_fim.isoformat(), etipo)
+        if movs_epi:
+            df_epi = pd.DataFrame(movs_epi)
+            st.dataframe(df_epi, use_container_width=True, hide_index=True)
+            st.download_button(
+                "Baixar Relatório EPI CSV",
+                df_epi.to_csv(index=False).encode("utf-8-sig"),
+                file_name="relatorio_epis.csv",
+                mime="text/csv",
+            )
+        else:
+            st.info("Nenhuma movimentação de EPI encontrada no período.")
+
+
+# ===================== 5. EQUIPAMENTOS E FERRAMENTAS =====================
+elif pagina == "Equipamentos e Ferramentas":
+    eqps = listar_equipamentos(obra_filtro_id)
+    total_eq = sum(int(e["quantidade_total"]) for e in eqps)
+    disp_eq = sum(int(e["quantidade_disponivel"]) for e in eqps)
+    uso_eq = sum(int(e["quantidade_em_uso"]) for e in eqps)
+
+    render_kpi_cards([
+        ("Patrimônio Total", str(total_eq)),
+        ("Disponíveis no Almoxarifado", str(disp_eq)),
+        ("Em Uso nas Frentes", str(uso_eq)),
+    ])
+
+    q1, q2, q3, q4 = st.tabs([
+        "Inventário",
+        "Cadastrar Equipamento",
+        "Entrega e Devolução",
+        "Histórico",
+    ])
+
+    with q1:
+        if eqps:
+            df_eq = pd.DataFrame(eqps)[
+                ["obra_nome", "codigo", "nome", "categoria", "quantidade_total", "quantidade_disponivel", "quantidade_em_uso"]
+            ]
+            df_eq.columns = ["Obra", "Código", "Equipamento", "Categoria", "Total", "Disponível", "Em Uso"]
+            st.dataframe(df_eq, use_container_width=True, hide_index=True)
+        else:
+            st.info("Nenhum equipamento cadastrado.")
+
+    with q2:
+        st.subheader("Novo Equipamento / Ferramenta")
+        obra_id_eq = selecionar_obra_acao("eq_cad_obra")
+        with st.form("form_cad_eq"):
+            cod = st.text_input("Código / Patrimônio", placeholder="EQP-001")
+            nome = st.text_input("Nome do Equipamento/Ferramenta")
+            cat = st.text_input("Categoria", placeholder="Elétrica, Manual, Medição...")
+            qtd = st.number_input("Quantidade Total", min_value=1, value=1)
+            if st.form_submit_button("Cadastrar", type="primary"):
+                try:
+                    cadastrar_equipamento(obra_id_eq, cod, nome, cat, qtd)
+                    st.success("Equipamento cadastrado!")
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Erro: {e}")
+
+    with q3:
+        col_ent, col_dev = st.columns(2)
+        with col_ent:
+            st.subheader("Entregar (Empréstimo)")
+            obra_id_em = selecionar_obra_acao("eq_ent_obra")
+            eqs_disp = [e for e in listar_equipamentos(obra_id_em) if e["quantidade_disponivel"] > 0] if obra_id_em else []
+            colabs_eq = listar_colaboradores(obra_id_em) if obra_id_em else []
+            if eqs_disp and colabs_eq:
+                op_eq = {f"{e['codigo']} - {e['nome']} (Disp: {e['quantidade_disponivel']})": e["id"] for e in eqs_disp}
+                op_cl = {f"{c['matricula']} - {c['nome']}": c["id"] for c in colabs_eq}
+                with st.form("form_ent_eq"):
+                    eq_s = st.selectbox("Equipamento", list(op_eq.keys()))
+                    cl_s = st.selectbox("Colaborador", list(op_cl.keys()))
+                    qtd_e = st.number_input("Quantidade", min_value=1, value=1)
+                    obs_e = st.text_input("Observação / Estado na entrega")
+                    if st.form_submit_button("Registrar Entrega", type="primary"):
+                        try:
+                            entregar_equipamento(obra_id_em, op_eq[eq_s], op_cl[cl_s], qtd_e, user["nome"], obs_e)
+                            st.success("Entrega registrada!")
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"Erro: {e}")
+            else:
+                st.info("Necessário ter equipamentos disponíveis e colaboradores cadastrados.")
+
+        with col_dev:
+            st.subheader("Registrar Devolução")
+            em_uso = listar_movimentacoes_equipamentos(obra_filtro_id, status="EM USO")
+            if em_uso:
+                op_dev = {
+                    f"#{m['id']} | {m['equipamento_nome']} (x{m['quantidade']}) — {m['colaborador_nome']} ({m['data_entrega'][:10]})": m["id"]
+                    for m in em_uso
+                }
+                with st.form("form_dev_eq"):
+                    dev_s = st.selectbox("Selecione o empréstimo em aberto", list(op_dev.keys()))
+                    obs_d = st.text_input("Estado na devolução (Ex: OK, avariado...)")
+                    if st.form_submit_button("Confirmar Devolução", type="primary"):
+                        try:
+                            devolver_equipamento(op_dev[dev_s], user["nome"], obs_d)
+                            st.success("Devolução registrada!")
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"Erro: {e}")
+            else:
+                st.success("Nenhum equipamento pendente de devolução.")
+
+    with q4:
+        st.subheader("Histórico de Entregas e Devoluções")
+        st_f = st.selectbox("Status", ["TODOS", "EM USO", "DEVOLVIDO"])
+        hist_eq = listar_movimentacoes_equipamentos(obra_filtro_id, status=st_f)
+        if hist_eq:
+            df_heq = pd.DataFrame(hist_eq)
+            st.dataframe(df_heq, use_container_width=True, hide_index=True)
+            st.download_button(
+                "Baixar Histórico CSV",
+                df_heq.to_csv(index=False).encode("utf-8-sig"),
+                file_name="historico_equipamentos.csv",
+                mime="text/csv",
+            )
+        else:
+            st.info("Nenhuma movimentação registrada.")
+
+
+# ===================== 6. COLABORADORES =====================
+elif pagina == "Colaboradores":
+    colabs = listar_colaboradores(obra_filtro_id)
+    funcoes_distintas = len({c["funcao"].strip().upper() for c in colabs})
+
+    render_kpi_cards([
+        ("Colaboradores Ativos", str(len(colabs))),
+        ("Funções Cadastradas", str(funcoes_distintas)),
+    ])
+
+    c1, c2 = st.columns([1, 2])
+    with c1:
+        st.subheader("Novo Colaborador")
+        obra_id_c = selecionar_obra_acao("col_cad_obra")
+        with st.form("form_cad_colab"):
+            mat = st.text_input("Matrícula")
+            nome = st.text_input("Nome Completo")
+            funcao = st.text_input("Função")
+            if st.form_submit_button("Cadastrar", type="primary"):
+                try:
+                    cadastrar_colaborador(obra_id_c, mat, nome, funcao)
+                    st.success("Colaborador cadastrado!")
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Erro: {e}")
+    with c2:
+        st.subheader("Lista de Colaboradores")
+        if colabs:
+            df_col = pd.DataFrame(colabs)[["obra_nome", "matricula", "nome", "funcao"]]
+            df_col.columns = ["Obra", "Matrícula", "Nome", "Função"]
+            st.dataframe(df_col, use_container_width=True, hide_index=True)
+        else:
+            st.info("Nenhum colaborador cadastrado.")
+
+
+# ===================== 7. OBRAS E ACESSOS (MASTER) =====================
+elif pagina == "Obras e Acessos" and user["perfil"] == "master":
+    o_aba1, o_aba2 = st.tabs(["Gerenciar Obras", "Gerenciar Logins"])
+
+    with o_aba1:
+        col1, col2 = st.columns(2)
+        with col1:
+            st.subheader("Nova Obra")
+            with st.form("form_nova_obra"):
+                cod = st.text_input("Código da Obra", placeholder="OBRA-03")
+                nome = st.text_input("Nome da Obra")
+                cli = st.text_input("Cliente", value="Vipetro")
+                cid = st.text_input("Cidade")
+                if st.form_submit_button("Criar Obra", type="primary"):
+                    try:
+                        criar_obra(cod, nome, cli, cid)
+                        st.success("Obra criada com sucesso!")
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Erro: {e}")
+
+        with col2:
+            st.subheader("Excluir Obra")
+            obras_atuais = listar_obras()
+            if obras_atuais:
+                op_ob = {f"{o['codigo']} - {o['nome']}": o["id"] for o in obras_atuais}
+                ob_del = st.selectbox("Selecione a obra para excluir", list(op_ob.keys()))
+                conf_ob = st.checkbox("Confirmo que desejo excluir esta obra e todos os dados vinculados.")
+                if st.button("Excluir Obra", disabled=not conf_ob):
+                    try:
+                        excluir_obra(op_ob[ob_del])
+                        st.success("Obra excluída com sucesso!")
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Erro: {e}")
+
+        st.divider()
+        st.subheader("Obras Cadastradas")
+        st.dataframe(pd.DataFrame(listar_obras()), use_container_width=True, hide_index=True)
+
+    with o_aba2:
+        col1, col2 = st.columns(2)
+        with col1:
+            st.subheader("Criar Novo Login")
+            obras_u = listar_obras()
+            op_ou = {f"{o['codigo']} - {o['nome']}": o["id"] for o in obras_u}
+            with st.form("form_novo_user"):
+                nome_u = st.text_input("Nome do Responsável")
+                login_u = st.text_input("Usuário (login)")
+                senha_u = st.text_input("Senha", type="password")
+                perfil_u = st.selectbox("Perfil", ["obra", "master"])
+                obra_u = st.selectbox("Obra (se perfil = obra)", list(op_ou.keys())) if op_ou else None
+                if st.form_submit_button("Criar Usuário", type="primary"):
+                    try:
+                        criar_usuario(
+                            nome_u,
+                            login_u,
+                            senha_u,
+                            perfil_u,
+                            op_ou[obra_u] if (perfil_u == "obra" and obra_u) else None,
+                        )
+                        st.success("Usuário criado!")
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Erro: {e}")
+
+        with col2:
+            st.subheader("Excluir Login")
+            todos_usuarios = listar_usuarios()
+            usuarios_excluiveis = [u for u in todos_usuarios if u["id"] != user["id"]]
+            if usuarios_excluiveis:
+                op_u_del = {
+                    f"{u['usuario']} — {u['nome']} ({u['perfil'].upper()} | {u['obra_nome']})": u["id"]
+                    for u in usuarios_excluiveis
+                }
+                u_del_label = st.selectbox("Selecione o login para excluir", list(op_u_del.keys()))
+                conf_u_del = st.checkbox("Confirmo a exclusão permanente deste login de acesso.")
+                if st.button("Excluir Login", disabled=not conf_u_del):
+                    try:
+                        excluir_usuario(op_u_del[u_del_label], user["id"])
+                        st.success("Login excluído com sucesso!")
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Erro: {e}")
+            else:
+                st.info("Não há outros logins disponíveis para exclusão.")
+
+        st.divider()
+        st.subheader("Logins Cadastrados")
+        df_usr = pd.DataFrame(listar_usuarios())[["id", "nome", "usuario", "perfil", "obra_nome"]]
+        df_usr.columns = ["ID", "Nome", "Login", "Perfil", "Obra Vinculada"]
+        st.dataframe(df_usr, use_container_width=True, hide_index=True)

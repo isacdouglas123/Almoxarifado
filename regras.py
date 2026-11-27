@@ -1,384 +1,910 @@
-import csv
-import io
-from datetime import datetime, timedelta
+import hashlib
+from datetime import date, datetime, timedelta
+from typing import Optional
+
 from conexao import conectar
-from entidades import Obra, Colaborador, MaterialObra, EpiObra
-from seed import gerar_hash_senha
 
-class ErroRegraNegocio(Exception):
-    pass
 
-def autenticar_usuario(username: str, senha: str) -> dict:
-    if not username.strip() or not senha.strip():
-        raise ErroRegraNegocio("Informe usuário e senha.")
+def gerar_hash_senha(senha: str) -> str:
+    sal = "vipetro_obra_2026"
+    return hashlib.sha256(f"{sal}:{senha}".encode("utf-8")).hexdigest()
+
+
+def autenticar_usuario(usuario: str, senha: str) -> Optional[dict]:
     conn = conectar()
-    row = conn.execute("""
-        SELECT u.id, u.username, u.senha_hash, u.sal, u.perfil, u.obra_codigo, u.ativo,
-               o.nome AS obra_nome
+    cur = conn.execute(
+        """
+        SELECT u.id, u.nome, u.usuario, u.perfil, u.obra_id, o.nome AS obra_nome, o.codigo AS obra_codigo
         FROM usuarios u
-        LEFT JOIN obras o ON u.obra_codigo = o.codigo
-        WHERE u.username = ?
-    """, (username.strip(),)).fetchone()
+        LEFT JOIN obras o ON o.id = u.obra_id
+        WHERE u.usuario = ? AND u.senha_hash = ? AND u.ativo = 1
+        """,
+        (usuario.strip(), gerar_hash_senha(senha)),
+    )
+    row = cur.fetchone()
     conn.close()
-    if not row or not row["ativo"]:
-        raise ErroRegraNegocio("Usuário não encontrado ou inativo.")
-    h, _ = gerar_hash_senha(senha.strip(), row["sal"])
-    if h != row["senha_hash"]:
-        raise ErroRegraNegocio("Senha incorreta.")
+    return dict(row) if row else None
+
+
+# ===================== OBRAS E USUÁRIOS =====================
+
+def listar_obras() -> list[dict]:
+    conn = conectar()
+    rows = conn.execute("SELECT * FROM obras ORDER BY nome").fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def criar_obra(codigo: str, nome: str, cliente: str = "", cidade: str = "") -> int:
+    if not codigo.strip() or not nome.strip():
+        raise ValueError("Código e Nome da obra são obrigatórios.")
+    conn = conectar()
+    cur = conn.execute(
+        "INSERT INTO obras (codigo, nome, cliente, cidade) VALUES (?, ?, ?, ?)",
+        (codigo.strip().upper(), nome.strip(), cliente.strip(), cidade.strip()),
+    )
+    obra_id = cur.lastrowid
+    conn.commit()
+    conn.close()
+    return obra_id
+
+
+def excluir_obra(obra_id: int) -> None:
+    conn = conectar()
+    conn.execute("DELETE FROM movimentacoes_equipamentos WHERE obra_id = ?", (obra_id,))
+    conn.execute("DELETE FROM equipamentos WHERE obra_id = ?", (obra_id,))
+    conn.execute("DELETE FROM entregas_epi WHERE obra_id = ?", (obra_id,))
+    conn.execute("DELETE FROM funcao_epi WHERE obra_id = ?", (obra_id,))
+    conn.execute("DELETE FROM movimentacoes_epi WHERE obra_id = ?", (obra_id,))
+    conn.execute("DELETE FROM epis WHERE obra_id = ?", (obra_id,))
+    conn.execute("DELETE FROM movimentacoes_materiais WHERE obra_id = ?", (obra_id,))
+    conn.execute("DELETE FROM materiais WHERE obra_id = ?", (obra_id,))
+    conn.execute("DELETE FROM colaboradores WHERE obra_id = ?", (obra_id,))
+    conn.execute("DELETE FROM usuarios WHERE obra_id = ?", (obra_id,))
+    conn.execute("DELETE FROM obras WHERE id = ?", (obra_id,))
+    conn.commit()
+    conn.close()
+
+
+def criar_usuario(nome: str, usuario: str, senha: str, perfil: str, obra_id: Optional[int] = None) -> int:
+    if not nome.strip() or not usuario.strip() or not senha.strip():
+        raise ValueError("Preencha Nome, Usuário e Senha.")
+    if perfil == "obra" and not obra_id:
+        raise ValueError("Usuário do perfil 'obra' precisa estar vinculado a uma obra.")
+    if perfil == "master":
+        obra_id = None
+    conn = conectar()
+    cur = conn.execute(
+        """
+        INSERT INTO usuarios (nome, usuario, senha_hash, perfil, obra_id)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (nome.strip(), usuario.strip(), gerar_hash_senha(senha), perfil, obra_id),
+    )
+    uid = cur.lastrowid
+    conn.commit()
+    conn.close()
+    return uid
+
+
+def excluir_usuario(usuario_id: int, usuario_logado_id: int) -> None:
+    if usuario_id == usuario_logado_id:
+        raise ValueError("Você não pode excluir o próprio login que está conectado no momento.")
+    conn = conectar()
+    alvo = conn.execute("SELECT id, perfil FROM usuarios WHERE id = ?", (usuario_id,)).fetchone()
+    if not alvo:
+        conn.close()
+        raise ValueError("Usuário não encontrado.")
+    if alvo["perfil"] == "master":
+        qtd_masters = conn.execute(
+            "SELECT COUNT(*) AS total FROM usuarios WHERE perfil = 'master' AND ativo = 1"
+        ).fetchone()["total"]
+        if qtd_masters <= 1:
+            conn.close()
+            raise ValueError("Não é possível excluir o único usuário Master ativo do sistema.")
+    conn.execute("DELETE FROM usuarios WHERE id = ?", (usuario_id,))
+    conn.commit()
+    conn.close()
+
+
+def listar_usuarios() -> list[dict]:
+    conn = conectar()
+    rows = conn.execute(
+        """
+        SELECT u.id, u.nome, u.usuario, u.perfil, u.obra_id, u.ativo,
+               COALESCE(o.nome, 'TODAS (MASTER)') AS obra_nome
+        FROM usuarios u
+        LEFT JOIN obras o ON o.id = u.obra_id
+        ORDER BY u.perfil DESC, u.nome
+        """
+    ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+# ===================== COLABORADORES =====================
+
+def cadastrar_colaborador(obra_id: int, matricula: str, nome: str, funcao: str) -> int:
+    if not matricula.strip() or not nome.strip() or not funcao.strip():
+        raise ValueError("Preencha Matrícula, Nome e Função.")
+    conn = conectar()
+    cur = conn.execute(
+        """
+        INSERT INTO colaboradores (obra_id, matricula, nome, funcao)
+        VALUES (?, ?, ?, ?)
+        """,
+        (obra_id, matricula.strip().upper(), nome.strip(), funcao.strip()),
+    )
+    cid = cur.lastrowid
+    conn.commit()
+    conn.close()
+    return cid
+
+
+def listar_colaboradores(obra_id: Optional[int] = None) -> list[dict]:
+    conn = conectar()
+    if obra_id:
+        rows = conn.execute(
+            """
+            SELECT c.*, o.nome AS obra_nome
+            FROM colaboradores c
+            JOIN obras o ON o.id = c.obra_id
+            WHERE c.obra_id = ? AND c.ativo = 1
+            ORDER BY c.nome
+            """,
+            (obra_id,),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """
+            SELECT c.*, o.nome AS obra_nome
+            FROM colaboradores c
+            JOIN obras o ON o.id = c.obra_id
+            WHERE c.ativo = 1
+            ORDER BY o.nome, c.nome
+            """
+        ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+# ===================== MATERIAIS, FINANCEIRO E AJUSTES =====================
+
+def cadastrar_material(
+    obra_id: int,
+    codigo: str,
+    nome: str,
+    categoria: str,
+    unidade: str,
+    quantidade_inicial: float,
+    estoque_minimo: float,
+    valor_unitario: float = 0.0,
+    responsavel: str = "Sistema",
+) -> int:
+    if not codigo.strip() or not nome.strip():
+        raise ValueError("Código e Nome do material são obrigatórios.")
+    conn = conectar()
+    cur = conn.execute(
+        """
+        INSERT INTO materiais (obra_id, codigo, nome, categoria, unidade, quantidade_atual, estoque_minimo, valor_unitario)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            obra_id,
+            codigo.strip().upper(),
+            nome.strip(),
+            categoria.strip(),
+            unidade.strip().upper(),
+            float(quantidade_inicial),
+            float(estoque_minimo),
+            float(valor_unitario),
+        ),
+    )
+    mid = cur.lastrowid
+    if float(quantidade_inicial) > 0:
+        conn.execute(
+            """
+            INSERT INTO movimentacoes_materiais
+            (obra_id, material_id, tipo, quantidade, valor_unitario, quantidade_anterior, quantidade_nova, responsavel, observacao)
+            VALUES (?, ?, 'ENTRADA', ?, ?, 0, ?, ?, 'Saldo inicial do cadastro')
+            """,
+            (obra_id, mid, float(quantidade_inicial), float(valor_unitario), float(quantidade_inicial), responsavel),
+        )
+    conn.commit()
+    conn.close()
+    return mid
+
+
+def excluir_material(material_id: int, obra_id: Optional[int] = None) -> None:
+    conn = conectar()
+    if obra_id is not None:
+        row = conn.execute("SELECT id FROM materiais WHERE id = ? AND obra_id = ?", (material_id, obra_id)).fetchone()
+        if not row:
+            conn.close()
+            raise ValueError("Material não encontrado ou não pertence a esta obra.")
+    conn.execute("DELETE FROM movimentacoes_materiais WHERE material_id = ?", (material_id,))
+    conn.execute("DELETE FROM materiais WHERE id = ?", (material_id,))
+    conn.commit()
+    conn.close()
+
+
+def listar_materiais(obra_id: Optional[int] = None) -> list[dict]:
+    conn = conectar()
+    if obra_id:
+        rows = conn.execute(
+            """
+            SELECT m.*, o.codigo AS obra_codigo, o.nome AS obra_nome,
+                   (m.quantidade_atual * COALESCE(m.valor_unitario, 0)) AS valor_total
+            FROM materiais m
+            JOIN obras o ON o.id = m.obra_id
+            WHERE m.obra_id = ?
+            ORDER BY m.nome
+            """,
+            (obra_id,),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """
+            SELECT m.*, o.codigo AS obra_codigo, o.nome AS obra_nome,
+                   (m.quantidade_atual * COALESCE(m.valor_unitario, 0)) AS valor_total
+            FROM materiais m
+            JOIN obras o ON o.id = m.obra_id
+            ORDER BY o.nome, m.nome
+            """
+        ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def movimentar_material(
+    obra_id: int,
+    material_id: int,
+    tipo: str,
+    quantidade: float,
+    responsavel: str,
+    observacao: str = "",
+    valor_unitario: Optional[float] = None,
+) -> None:
+    tipo = tipo.upper()
+    if tipo not in ("ENTRADA", "SAIDA"):
+        raise ValueError("Tipo inválido. Use ENTRADA ou SAIDA.")
+    if quantidade <= 0:
+        raise ValueError("Quantidade deve ser maior que zero.")
+
+    conn = conectar()
+    mat = conn.execute(
+        "SELECT quantidade_atual, valor_unitario FROM materiais WHERE id = ? AND obra_id = ?",
+        (material_id, obra_id),
+    ).fetchone()
+    if not mat:
+        conn.close()
+        raise ValueError("Material não encontrado para esta obra.")
+
+    qtd_anterior = float(mat["quantidade_atual"])
+    val_atual = float(mat["valor_unitario"] or 0.0)
+
+    if tipo == "SAIDA" and qtd_anterior < quantidade:
+        conn.close()
+        raise ValueError(f"Estoque insuficiente. Disponível: {qtd_anterior}")
+
+    nova_qtd = qtd_anterior + quantidade if tipo == "ENTRADA" else qtd_anterior - quantidade
+
+    if tipo == "ENTRADA" and valor_unitario is not None and valor_unitario > 0:
+        novo_valor_unit = float(valor_unitario)
+    else:
+        novo_valor_unit = val_atual
+
+    conn.execute(
+        "UPDATE materiais SET quantidade_atual = ?, valor_unitario = ? WHERE id = ?",
+        (nova_qtd, novo_valor_unit, material_id),
+    )
+    conn.execute(
+        """
+        INSERT INTO movimentacoes_materiais
+        (obra_id, material_id, tipo, quantidade, valor_unitario, quantidade_anterior, quantidade_nova, responsavel, observacao)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            obra_id,
+            material_id,
+            tipo,
+            float(quantidade),
+            novo_valor_unit,
+            qtd_anterior,
+            nova_qtd,
+            responsavel,
+            observacao.strip(),
+        ),
+    )
+    conn.commit()
+    conn.close()
+
+
+def ajustar_estoque_material(
+    obra_id: int,
+    material_id: int,
+    quantidade_real: float,
+    responsavel: str,
+    motivo: str,
+) -> None:
+    if quantidade_real < 0:
+        raise ValueError("A quantidade real não pode ser negativa.")
+    if not motivo.strip():
+        raise ValueError("Informe o motivo/justificativa do ajuste de estoque.")
+
+    conn = conectar()
+    mat = conn.execute(
+        "SELECT quantidade_atual, valor_unitario FROM materiais WHERE id = ? AND obra_id = ?",
+        (material_id, obra_id),
+    ).fetchone()
+    if not mat:
+        conn.close()
+        raise ValueError("Material não encontrado para esta obra.")
+
+    qtd_anterior = float(mat["quantidade_atual"])
+    diferenca = float(quantidade_real) - qtd_anterior
+    val_unit = float(mat["valor_unitario"] or 0.0)
+
+    conn.execute(
+        "UPDATE materiais SET quantidade_atual = ? WHERE id = ?",
+        (float(quantidade_real), material_id),
+    )
+    obs_completa = (
+        f"Ajuste de inventário (Sistema: {qtd_anterior} -> Real: {quantidade_real} | Dif: {diferenca:+.2f}) - {motivo.strip()}"
+    )
+    conn.execute(
+        """
+        INSERT INTO movimentacoes_materiais
+        (obra_id, material_id, tipo, quantidade, valor_unitario, quantidade_anterior, quantidade_nova, responsavel, observacao)
+        VALUES (?, ?, 'AJUSTE', ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            obra_id,
+            material_id,
+            diferenca,
+            val_unit,
+            qtd_anterior,
+            float(quantidade_real),
+            responsavel,
+            obs_completa,
+        ),
+    )
+    conn.commit()
+    conn.close()
+
+
+def listar_movimentacoes_materiais(
+    obra_id: Optional[int] = None,
+    data_inicio: Optional[str] = None,
+    data_fim: Optional[str] = None,
+    tipo: Optional[str] = None,
+) -> list[dict]:
+    conn = conectar()
+    query = """
+        SELECT mm.id, mm.data_movimentacao, o.nome AS obra_nome,
+               m.codigo AS material_codigo, m.nome AS material_nome, m.unidade,
+               mm.tipo, mm.quantidade, mm.valor_unitario,
+               (ABS(mm.quantidade) * COALESCE(mm.valor_unitario, 0)) AS valor_movimentado,
+               mm.quantidade_anterior, mm.quantidade_nova,
+               mm.responsavel, mm.observacao
+        FROM movimentacoes_materiais mm
+        JOIN materiais m ON m.id = mm.material_id
+        JOIN obras o ON o.id = mm.obra_id
+        WHERE 1=1
+    """
+    params = []
+    if obra_id:
+        query += " AND mm.obra_id = ?"
+        params.append(obra_id)
+    if data_inicio:
+        query += " AND DATE(mm.data_movimentacao) >= DATE(?)"
+        params.append(data_inicio)
+    if data_fim:
+        query += " AND DATE(mm.data_movimentacao) <= DATE(?)"
+        params.append(data_fim)
+    if tipo and tipo != "TODOS":
+        query += " AND mm.tipo = ?"
+        params.append(tipo)
+
+    query += " ORDER BY mm.data_movimentacao DESC, mm.id DESC"
+    rows = conn.execute(query, params).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def resumo_financeiro_materiais(obra_id: Optional[int] = None) -> dict:
+    materiais = listar_materiais(obra_id)
+    materiais_ordenados = sorted(materiais, key=lambda x: float(x["valor_total"] or 0), reverse=True)
+    valor_total_geral = sum(float(m["valor_total"] or 0) for m in materiais_ordenados)
+
+    por_obra_map: dict[str, dict] = {}
+    for m in materiais_ordenados:
+        vt = float(m["valor_total"] or 0)
+        m["peso_percentual"] = (vt / valor_total_geral * 100.0) if valor_total_geral > 0 else 0.0
+        chave_obra = f"{m['obra_codigo']} - {m['obra_nome']}"
+        if chave_obra not in por_obra_map:
+            por_obra_map[chave_obra] = {
+                "obra": chave_obra,
+                "qtd_itens": 0,
+                "valor_total": 0.0,
+            }
+        por_obra_map[chave_obra]["qtd_itens"] += 1
+        por_obra_map[chave_obra]["valor_total"] += vt
+
+    resumo_obras = sorted(por_obra_map.values(), key=lambda x: x["valor_total"], reverse=True)
+    for ro in resumo_obras:
+        ro["participacao_percentual"] = (
+            (ro["valor_total"] / valor_total_geral * 100.0) if valor_total_geral > 0 else 0.0
+        )
+
     return {
-        "id": row["id"],
-        "username": row["username"],
-        "perfil": row["perfil"],
-        "obra_codigo": row["obra_codigo"],
-        "obra_nome": row["obra_nome"] or "Acesso Master — Todas as Obras"
+        "valor_total_estoque": valor_total_geral,
+        "total_itens": len(materiais_ordenados),
+        "materiais_ranking": materiais_ordenados,
+        "resumo_por_obra": resumo_obras,
     }
 
-def listar_obras(apenas_ativas: bool = True) -> list:
+
+# ===================== EPIs =====================
+
+def cadastrar_epi(
+    obra_id: int,
+    codigo: str,
+    nome: str,
+    ca: str,
+    validade_dias: int,
+    quantidade_inicial: int,
+    estoque_minimo: int,
+    responsavel: str = "Sistema",
+) -> int:
+    if not codigo.strip() or not nome.strip():
+        raise ValueError("Código e Nome do EPI são obrigatórios.")
     conn = conectar()
-    sql = "SELECT * FROM obras" + (" WHERE ativa = 1" if apenas_ativas else "") + " ORDER BY codigo"
-    rows = conn.execute(sql).fetchall()
+    cur = conn.execute(
+        """
+        INSERT INTO epis (obra_id, codigo, nome, ca, validade_dias, quantidade_atual, estoque_minimo)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            obra_id,
+            codigo.strip().upper(),
+            nome.strip(),
+            ca.strip(),
+            int(validade_dias),
+            int(quantidade_inicial),
+            int(estoque_minimo),
+        ),
+    )
+    eid = cur.lastrowid
+    if int(quantidade_inicial) > 0:
+        conn.execute(
+            """
+            INSERT INTO movimentacoes_epi (obra_id, epi_id, tipo, quantidade, responsavel, observacao)
+            VALUES (?, ?, 'ENTRADA', ?, ?, 'Saldo inicial do cadastro')
+            """,
+            (obra_id, eid, int(quantidade_inicial), responsavel),
+        )
+    conn.commit()
     conn.close()
-    return [dict(r) for r in rows]
+    return eid
 
-def cadastrar_obra(o: Obra):
-    if not o.codigo.strip() or not o.nome.strip() or not o.localidade.strip():
-        raise ErroRegraNegocio("Preencha Código, Nome e Localidade da Obra.")
+
+def listar_epis(obra_id: Optional[int] = None) -> list[dict]:
     conn = conectar()
-    try:
-        conn.execute(
-            "INSERT INTO obras (codigo, nome, localidade, ativa) VALUES (?, ?, ?, 1)",
-            (o.codigo.strip().upper(), o.nome.strip(), o.localidade.strip())
-        )
-        conn.commit()
-    except Exception as e:
-        conn.rollback()
-        raise ErroRegraNegocio(f"Erro ao cadastrar obra: {e}")
-    finally:
-        conn.close()
-
-def cadastrar_usuario_sistema(username: str, senha: str, perfil: str, obra_codigo: str = None):
-    if not username.strip() or not senha.strip():
-        raise ErroRegraNegocio("Usuário e senha são obrigatórios.")
-    if perfil == "obra" and not obra_codigo:
-        raise ErroRegraNegocio("Selecione a obra vinculada a este login.")
-    conn = conectar()
-    try:
-        h, s = gerar_hash_senha(senha.strip())
-        conn.execute(
-            "INSERT INTO usuarios (username, senha_hash, sal, perfil, obra_codigo, ativo) VALUES (?, ?, ?, ?, ?, 1)",
-            (username.strip(), h, s, perfil, obra_codigo if perfil == "obra" else None)
-        )
-        conn.commit()
-    except Exception as e:
-        conn.rollback()
-        raise ErroRegraNegocio(f"Erro ao criar login: {e}")
-    finally:
-        conn.close()
-
-def cadastrar_colaborador(c: Colaborador):
-    if not c.matricula.strip() or not c.nome.strip() or not c.funcao.strip() or not c.obra_codigo:
-        raise ErroRegraNegocio("Obra, Matrícula, Nome e Função são obrigatórios.")
-    conn = conectar()
-    try:
-        conn.execute(
-            "INSERT INTO colaboradores (matricula, obra_codigo, nome, setor, funcao, data_admissao, situacao) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (c.matricula.strip().upper(), c.obra_codigo, c.nome.strip(), c.setor.strip(), c.funcao.strip(), c.data_admissao, c.situacao)
-        )
-        conn.commit()
-    except Exception as e:
-        conn.rollback()
-        raise ErroRegraNegocio(f"Erro ao cadastrar colaborador: {e}")
-    finally:
-        conn.close()
-
-def alterar_situacao_colaborador(matricula: str, obra_codigo_restrita: str = None) -> str:
-    matricula = matricula.strip().upper()
-    conn = conectar()
-    try:
-        row = conn.execute("SELECT obra_codigo, situacao FROM colaboradores WHERE matricula = ?", (matricula,)).fetchone()
-        if not row:
-            raise ErroRegraNegocio("Colaborador não encontrado.")
-        if obra_codigo_restrita and row["obra_codigo"] != obra_codigo_restrita:
-            raise ErroRegraNegocio("Acesso negado: este colaborador não pertence a esta obra.")
-        nova_situacao = "inativo" if row["situacao"] == "ativo" else "ativo"
-        conn.execute("UPDATE colaboradores SET situacao = ? WHERE matricula = ?", (nova_situacao, matricula))
-        conn.commit()
-        return nova_situacao
-    except ErroRegraNegocio:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
-
-def cadastrar_material_obra(m: MaterialObra):
-    if not m.obra_codigo:
-        raise ErroRegraNegocio("Selecione uma obra específica para cadastrar o material.")
-    if not m.codigo.strip() or not m.descricao.strip() or not m.unidade.strip():
-        raise ErroRegraNegocio("Preencha Código, Descrição e Unidade do material.")
-    if m.estoque_minimo < 0 or m.saldo < 0:
-        raise ErroRegraNegocio("Saldo e estoque mínimo não podem ser negativos.")
-    conn = conectar()
-    try:
-        cod = m.codigo.strip().upper()
-        conn.execute(
-            "INSERT INTO materiais (obra_codigo, codigo, descricao, unidade, estoque_minimo, saldo) VALUES (?, ?, ?, ?, ?, ?)",
-            (m.obra_codigo, cod, m.descricao.strip(), m.unidade.strip(), m.estoque_minimo, m.saldo)
-        )
-        conn.commit()
-    except Exception as e:
-        conn.rollback()
-        raise ErroRegraNegocio(f"Erro ao cadastrar material (verifique se o código já existe nesta obra): {e}")
-    finally:
-        conn.close()
-
-def excluir_material_obra(obra_codigo: str, codigo: str):
-    if not obra_codigo:
-        raise ErroRegraNegocio("Selecione uma obra específica para excluir o material.")
-    codigo = codigo.strip().upper()
-    conn = conectar()
-    try:
-        row = conn.execute("SELECT codigo FROM materiais WHERE obra_codigo = ? AND codigo = ?", (obra_codigo, codigo)).fetchone()
-        if not row:
-            raise ErroRegraNegocio("Material não encontrado nesta obra.")
-        conn.execute("DELETE FROM movimentacoes_materiais WHERE obra_codigo = ? AND material_codigo = ?", (obra_codigo, codigo))
-        conn.execute("DELETE FROM materiais WHERE obra_codigo = ? AND codigo = ?", (obra_codigo, codigo))
-        conn.commit()
-    except ErroRegraNegocio:
-        conn.rollback()
-        raise
-    except Exception as e:
-        conn.rollback()
-        raise ErroRegraNegocio(f"Erro ao excluir material: {e}")
-    finally:
-        conn.close()
-
-def registrar_movimentacao_material(obra_codigo: str, codigo: str, tipo: str, qtd: float, usuario: str,
-                                    matricula: str = None, finalidade: str = None, autorizador: str = None):
-    if not obra_codigo:
-        raise ErroRegraNegocio("Selecione uma obra específica para movimentar estoque.")
-    codigo = codigo.strip().upper()
-    if qtd <= 0:
-        raise ErroRegraNegocio("Quantidade deve ser maior que zero.")
-    conn = conectar()
-    try:
-        mat = conn.execute(
-            "SELECT saldo FROM materiais WHERE obra_codigo = ? AND codigo = ?",
-            (obra_codigo, codigo)
-        ).fetchone()
-        if not mat:
-            raise ErroRegraNegocio("Material não encontrado nesta obra.")
-        saldo_atual = mat["saldo"]
-
-        if tipo == "SAIDA":
-            if not matricula or not finalidade or not autorizador:
-                raise ErroRegraNegocio("Para SAÍDA, informe Matrícula, Finalidade e Autorizador.")
-            col = conn.execute(
-                "SELECT situacao, obra_codigo FROM colaboradores WHERE matricula = ?",
-                (matricula.strip().upper(),)
-            ).fetchone()
-            if not col or col["obra_codigo"] != obra_codigo:
-                raise ErroRegraNegocio("Colaborador não encontrado nesta obra.")
-            if col["situacao"] != "ativo":
-                raise ErroRegraNegocio("Colaborador está INATIVO.")
-            if saldo_atual < qtd:
-                raise ErroRegraNegocio(f"Saldo insuficiente! Disponível: {saldo_atual}")
-            novo_saldo = saldo_atual - qtd
-        else:
-            novo_saldo = saldo_atual + qtd
-
-        conn.execute(
-            "UPDATE materiais SET saldo = ? WHERE obra_codigo = ? AND codigo = ?",
-            (novo_saldo, obra_codigo, codigo)
-        )
-        conn.execute("""
-            INSERT INTO movimentacoes_materiais
-            (obra_codigo, material_codigo, tipo, quantidade, data_hora, usuario_responsavel, matricula_colaborador, finalidade, autorizador)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (obra_codigo, codigo, tipo, qtd, datetime.now().strftime("%Y-%m-%d %H:%M:%S"), usuario,
-              matricula.strip().upper() if matricula else None, finalidade, autorizador))
-        conn.commit()
-    except ErroRegraNegocio:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
-
-def cadastrar_epi_obra(e: EpiObra):
-    if not e.obra_codigo:
-        raise ErroRegraNegocio("Selecione uma obra específica.")
-    if not e.codigo.strip() or not e.descricao.strip() or not e.ca.strip():
-        raise ErroRegraNegocio("Preencha Código, Descrição e CA do EPI.")
-    conn = conectar()
-    try:
-        cod = e.codigo.strip().upper()
-        conn.execute(
-            "INSERT INTO epis (obra_codigo, codigo, descricao, ca, prazo_troca_dias, quantidade_disponivel) VALUES (?, ?, ?, ?, ?, ?)",
-            (e.obra_codigo, cod, e.descricao.strip(), e.ca.strip(), e.prazo_troca_dias, e.quantidade_disponivel)
-        )
-        conn.commit()
-    except Exception as err:
-        conn.rollback()
-        raise ErroRegraNegocio(f"Erro ao cadastrar EPI: {err}")
-    finally:
-        conn.close()
-
-def registrar_entrada_epi(obra_codigo: str, codigo: str, qtd: int):
-    if not obra_codigo:
-        raise ErroRegraNegocio("Selecione uma obra específica.")
-    codigo = codigo.strip().upper()
-    if qtd <= 0:
-        raise ErroRegraNegocio("Quantidade deve ser maior que zero.")
-    conn = conectar()
-    try:
-        est = conn.execute(
-            "SELECT quantidade_disponivel FROM epis WHERE obra_codigo = ? AND codigo = ?",
-            (obra_codigo, codigo)
-        ).fetchone()
-        if not est:
-            raise ErroRegraNegocio("EPI não encontrado nesta obra.")
-        conn.execute(
-            "UPDATE epis SET quantidade_disponivel = quantidade_disponivel + ? WHERE obra_codigo = ? AND codigo = ?",
-            (qtd, obra_codigo, codigo)
-        )
-        conn.commit()
-    except ErroRegraNegocio:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
-
-def associar_funcao_epi(obra_codigo: str, funcao: str, epi_codigo: str):
-    if not obra_codigo:
-        raise ErroRegraNegocio("Selecione uma obra específica.")
-    conn = conectar()
-    try:
-        conn.execute(
-            "INSERT OR IGNORE INTO funcao_epi (obra_codigo, funcao, epi_codigo) VALUES (?, ?, ?)",
-            (obra_codigo, funcao.strip(), epi_codigo.strip().upper())
-        )
-        conn.commit()
-    finally:
-        conn.close()
-
-def registrar_entrega_epi(obra_codigo: str, matricula: str, epi_codigo: str, qtd: int, usuario: str):
-    if not obra_codigo:
-        raise ErroRegraNegocio("Selecione uma obra específica.")
-    matricula = matricula.strip().upper()
-    epi_codigo = epi_codigo.strip().upper()
-    if qtd <= 0:
-        raise ErroRegraNegocio("Quantidade deve ser maior que zero.")
-    conn = conectar()
-    try:
-        col = conn.execute("SELECT situacao, obra_codigo FROM colaboradores WHERE matricula = ?", (matricula,)).fetchone()
-        if not col or col["obra_codigo"] != obra_codigo:
-            raise ErroRegraNegocio("Colaborador não encontrado nesta obra.")
-        if col["situacao"] != "ativo":
-            raise ErroRegraNegocio("Colaborador está INATIVO.")
-
-        epi = conn.execute(
-            "SELECT prazo_troca_dias, quantidade_disponivel FROM epis WHERE obra_codigo = ? AND codigo = ?",
-            (obra_codigo, epi_codigo)
-        ).fetchone()
-        if not epi:
-            raise ErroRegraNegocio("EPI não encontrado nesta obra.")
-        if epi["quantidade_disponivel"] < qtd:
-            raise ErroRegraNegocio(f"Estoque de EPI insuficiente! Disponível: {epi['quantidade_disponivel']}")
-
-        hoje = datetime.now()
-        data_troca = (hoje + timedelta(days=epi["prazo_troca_dias"])).strftime("%Y-%m-%d")
-
-        conn.execute(
-            "UPDATE epis SET quantidade_disponivel = quantidade_disponivel - ? WHERE obra_codigo = ? AND codigo = ?",
-            (qtd, obra_codigo, epi_codigo)
-        )
-        conn.execute("""
-            INSERT INTO entregas_epi (obra_codigo, matricula_colaborador, epi_codigo, quantidade, data_entrega, data_prevista_troca, usuario_responsavel)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-        """, (obra_codigo, matricula, epi_codigo, qtd, hoje.strftime("%Y-%m-%d"), data_troca, usuario))
-        conn.commit()
-    except ErroRegraNegocio:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
-
-def verificar_alertas_estoque(obra_codigo: str = None) -> list:
-    conn = conectar()
-    if obra_codigo:
-        rows = conn.execute("""
-            SELECT obra_codigo, codigo, descricao, unidade, saldo, estoque_minimo
-            FROM materiais WHERE obra_codigo = ? AND saldo < estoque_minimo
-            ORDER BY codigo
-        """, (obra_codigo,)).fetchall()
+    if obra_id:
+        rows = conn.execute(
+            """
+            SELECT e.*, o.nome AS obra_nome
+            FROM epis e
+            JOIN obras o ON o.id = e.obra_id
+            WHERE e.obra_id = ?
+            ORDER BY e.nome
+            """,
+            (obra_id,),
+        ).fetchall()
     else:
-        rows = conn.execute("""
-            SELECT obra_codigo, codigo, descricao, unidade, saldo, estoque_minimo
-            FROM materiais WHERE saldo < estoque_minimo
-            ORDER BY obra_codigo, codigo
-        """).fetchall()
+        rows = conn.execute(
+            """
+            SELECT e.*, o.nome AS obra_nome
+            FROM epis e
+            JOIN obras o ON o.id = e.obra_id
+            ORDER BY o.nome, e.nome
+            """
+        ).fetchall()
     conn.close()
     return [dict(r) for r in rows]
 
-def avaliar_alertas_epi(obra_codigo: str = None) -> list:
+
+def entrada_estoque_epi(
+    obra_id: int, epi_id: int, quantidade: int, responsavel: str = "Sistema", observacao: str = ""
+) -> None:
+    if quantidade <= 0:
+        raise ValueError("Quantidade deve ser maior que zero.")
     conn = conectar()
-    base_sql = """
-        SELECT en.id, en.obra_codigo, en.matricula_colaborador AS matricula, col.nome AS colaborador,
-               ep.descricao AS epi, ep.ca, en.data_prevista_troca AS data_troca
-        FROM entregas_epi en
-        JOIN colaboradores col ON en.matricula_colaborador = col.matricula
-        JOIN epis ep ON en.obra_codigo = ep.obra_codigo AND en.epi_codigo = ep.codigo
+    conn.execute(
+        "UPDATE epis SET quantidade_atual = quantidade_atual + ? WHERE id = ? AND obra_id = ?",
+        (int(quantidade), epi_id, obra_id),
+    )
+    conn.execute(
+        """
+        INSERT INTO movimentacoes_epi (obra_id, epi_id, tipo, quantidade, responsavel, observacao)
+        VALUES (?, ?, 'ENTRADA', ?, ?, ?)
+        """,
+        (obra_id, epi_id, int(quantidade), responsavel, observacao.strip() or "Reposição de estoque"),
+    )
+    conn.commit()
+    conn.close()
+
+
+def vincular_epi_funcao(obra_id: int, funcao: str, epi_id: int) -> None:
+    if not funcao.strip():
+        raise ValueError("Informe o nome da função.")
+    conn = conectar()
+    conn.execute(
+        "INSERT OR IGNORE INTO funcao_epi (obra_id, funcao, epi_id) VALUES (?, ?, ?)",
+        (obra_id, funcao.strip(), epi_id),
+    )
+    conn.commit()
+    conn.close()
+
+
+def entregar_epi(
+    obra_id: int,
+    colaborador_id: int,
+    epi_id: int,
+    quantidade: int = 1,
+    data_entrega: Optional[str] = None,
+    observacao: str = "",
+    responsavel: str = "Sistema",
+) -> None:
+    if quantidade <= 0:
+        raise ValueError("Quantidade deve ser maior que zero.")
+
+    conn = conectar()
+    epi = conn.execute(
+        "SELECT quantidade_atual, validade_dias FROM epis WHERE id = ? AND obra_id = ?",
+        (epi_id, obra_id),
+    ).fetchone()
+    if not epi:
+        conn.close()
+        raise ValueError("EPI não encontrado para esta obra.")
+    if epi["quantidade_atual"] < quantidade:
+        conn.close()
+        raise ValueError(f"Estoque insuficiente de EPI. Disponível: {epi['quantidade_atual']}")
+
+    dt_entrega = date.fromisoformat(data_entrega) if data_entrega else date.today()
+    dt_validade = dt_entrega + timedelta(days=int(epi["validade_dias"]))
+
+    conn.execute(
+        "UPDATE epis SET quantidade_atual = quantidade_atual - ? WHERE id = ?",
+        (int(quantidade), epi_id),
+    )
+    conn.execute(
+        """
+        INSERT INTO entregas_epi (obra_id, colaborador_id, epi_id, quantidade, data_entrega, data_validade, observacao)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (obra_id, colaborador_id, epi_id, int(quantidade), dt_entrega.isoformat(), dt_validade.isoformat(), observacao.strip()),
+    )
+    conn.execute(
+        """
+        INSERT INTO movimentacoes_epi (obra_id, epi_id, colaborador_id, tipo, quantidade, responsavel, observacao, data_movimentacao)
+        VALUES (?, ?, ?, 'SAIDA', ?, ?, ?, ?)
+        """,
+        (
+            obra_id,
+            epi_id,
+            colaborador_id,
+            int(quantidade),
+            responsavel,
+            observacao.strip() or "Entrega ao colaborador",
+            f"{dt_entrega.isoformat()} 12:00:00",
+        ),
+    )
+    conn.commit()
+    conn.close()
+
+
+def listar_movimentacoes_epi(
+    obra_id: Optional[int] = None,
+    data_inicio: Optional[str] = None,
+    data_fim: Optional[str] = None,
+    tipo: Optional[str] = None,
+) -> list[dict]:
+    conn = conectar()
+    query = """
+        SELECT me.id, me.data_movimentacao, o.nome AS obra_nome,
+               e.codigo AS epi_codigo, e.nome AS epi_nome, e.ca,
+               me.tipo, me.quantidade,
+               COALESCE(c.nome, '-') AS colaborador_nome,
+               me.responsavel, me.observacao
+        FROM movimentacoes_epi me
+        JOIN epis e ON e.id = me.epi_id
+        JOIN obras o ON o.id = me.obra_id
+        LEFT JOIN colaboradores c ON c.id = me.colaborador_id
+        WHERE 1=1
     """
-    if obra_codigo:
-        rows = conn.execute(base_sql + " WHERE en.obra_codigo = ? ORDER BY en.data_prevista_troca ASC", (obra_codigo,)).fetchall()
-    else:
-        rows = conn.execute(base_sql + " ORDER BY en.obra_codigo, en.data_prevista_troca ASC").fetchall()
+    params = []
+    if obra_id:
+        query += " AND me.obra_id = ?"
+        params.append(obra_id)
+    if data_inicio:
+        query += " AND DATE(me.data_movimentacao) >= DATE(?)"
+        params.append(data_inicio)
+    if data_fim:
+        query += " AND DATE(me.data_movimentacao) <= DATE(?)"
+        params.append(data_fim)
+    if tipo and tipo != "TODOS":
+        query += " AND me.tipo = ?"
+        params.append(tipo)
+
+    query += " ORDER BY me.data_movimentacao DESC, me.id DESC"
+    rows = conn.execute(query, params).fetchall()
     conn.close()
+    return [dict(r) for r in rows]
 
-    hoje = datetime.now().date()
-    resultado = []
-    for r in rows:
-        dt_troca = datetime.strptime(r["data_troca"], "%Y-%m-%d").date()
-        dias = (dt_troca - hoje).days
-        if dias < 0:
-            status = "VENCIDO"
-        elif dias <= 15:
-            status = "PRÓXIMO DO VENCIMENTO"
-        else:
-            status = "REGULAR"
-        resultado.append({
-            "id": r["id"], "obra_codigo": r["obra_codigo"], "matricula": r["matricula"],
-            "colaborador": r["colaborador"], "epi": r["epi"], "ca": r["ca"],
-            "data_troca": r["data_troca"], "dias_restantes": dias, "status": status
-        })
-    return resultado
 
-def verificar_pendencias_epi(obra_codigo: str, matricula: str) -> dict:
-    matricula = matricula.strip().upper()
+# ===================== EQUIPAMENTOS E FERRAMENTAS =====================
+
+def cadastrar_equipamento(
+    obra_id: int,
+    codigo: str,
+    nome: str,
+    categoria: str,
+    quantidade_total: int,
+) -> int:
+    if not codigo.strip() or not nome.strip():
+        raise ValueError("Código e Nome do equipamento são obrigatórios.")
+    if quantidade_total <= 0:
+        raise ValueError("Quantidade total deve ser maior que zero.")
     conn = conectar()
-    col = conn.execute("SELECT obra_codigo, nome, funcao, situacao FROM colaboradores WHERE matricula = ?", (matricula,)).fetchone()
-    if not col or (obra_codigo and col["obra_codigo"] != obra_codigo):
-        conn.close()
-        raise ErroRegraNegocio("Colaborador não encontrado nesta obra.")
-    obrigatorios = [
-        r["epi_codigo"] for r in conn.execute(
-            "SELECT epi_codigo FROM funcao_epi WHERE obra_codigo = ? AND funcao = ?",
-            (col["obra_codigo"], col["funcao"])
-        )
-    ]
-    hoje = datetime.now().strftime("%Y-%m-%d")
-    ativos = [r["epi_codigo"] for r in conn.execute(
-        "SELECT epi_codigo FROM entregas_epi WHERE obra_codigo = ? AND matricula_colaborador = ? AND data_prevista_troca >= ?",
-        (col["obra_codigo"], matricula, hoje)
-    )]
+    cur = conn.execute(
+        """
+        INSERT INTO equipamentos (obra_id, codigo, nome, categoria, quantidade_total, quantidade_disponivel)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (obra_id, codigo.strip().upper(), nome.strip(), categoria.strip(), int(quantidade_total), int(quantidade_total)),
+    )
+    eq_id = cur.lastrowid
+    conn.commit()
     conn.close()
-    pendentes = [epi for epi in obrigatorios if epi not in ativos]
-    return {"obra_codigo": col["obra_codigo"], "nome": col["nome"], "funcao": col["funcao"], "situacao": col["situacao"], "pendentes": pendentes}
+    return eq_id
 
-def gerar_csv_memoria(dados: list) -> bytes:
-    if not dados:
-        return b""
-    output = io.StringIO()
-    writer = csv.DictWriter(output, fieldnames=dados[0].keys(), delimiter=";")
-    writer.writeheader()
-    writer.writerows(dados)
-    return output.getvalue().encode("utf-8-sig")
+
+def listar_equipamentos(obra_id: Optional[int] = None) -> list[dict]:
+    conn = conectar()
+    if obra_id:
+        rows = conn.execute(
+            """
+            SELECT eq.*, o.nome AS obra_nome,
+                   (eq.quantidade_total - eq.quantidade_disponivel) AS quantidade_em_uso
+            FROM equipamentos eq
+            JOIN obras o ON o.id = eq.obra_id
+            WHERE eq.obra_id = ?
+            ORDER BY eq.nome
+            """,
+            (obra_id,),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """
+            SELECT eq.*, o.nome AS obra_nome,
+                   (eq.quantidade_total - eq.quantidade_disponivel) AS quantidade_em_uso
+            FROM equipamentos eq
+            JOIN obras o ON o.id = eq.obra_id
+            ORDER BY o.nome, eq.nome
+            """
+        ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def entregar_equipamento(
+    obra_id: int,
+    equipamento_id: int,
+    colaborador_id: int,
+    quantidade: int,
+    responsavel_entrega: str,
+    observacao: str = "",
+) -> None:
+    if quantidade <= 0:
+        raise ValueError("Quantidade deve ser maior que zero.")
+    conn = conectar()
+    eq = conn.execute(
+        "SELECT quantidade_disponivel FROM equipamentos WHERE id = ? AND obra_id = ?",
+        (equipamento_id, obra_id),
+    ).fetchone()
+    if not eq:
+        conn.close()
+        raise ValueError("Equipamento não encontrado para esta obra.")
+    if eq["quantidade_disponivel"] < quantidade:
+        conn.close()
+        raise ValueError(f"Quantidade indisponível. Disponível no almoxarifado: {eq['quantidade_disponivel']}")
+
+    conn.execute(
+        "UPDATE equipamentos SET quantidade_disponivel = quantidade_disponivel - ? WHERE id = ?",
+        (int(quantidade), equipamento_id),
+    )
+    conn.execute(
+        """
+        INSERT INTO movimentacoes_equipamentos
+        (obra_id, equipamento_id, colaborador_id, quantidade, data_entrega, status, responsavel_entrega, observacao)
+        VALUES (?, ?, ?, ?, ?, 'EM USO', ?, ?)
+        """,
+        (
+            obra_id,
+            equipamento_id,
+            colaborador_id,
+            int(quantidade),
+            datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            responsavel_entrega,
+            observacao.strip(),
+        ),
+    )
+    conn.commit()
+    conn.close()
+
+
+def devolver_equipamento(
+    movimentacao_id: int,
+    responsavel_devolucao: str,
+    observacao_devolucao: str = "",
+) -> None:
+    conn = conectar()
+    mov = conn.execute(
+        "SELECT equipamento_id, quantidade, status, observacao FROM movimentacoes_equipamentos WHERE id = ?",
+        (movimentacao_id,),
+    ).fetchone()
+    if not mov:
+        conn.close()
+        raise ValueError("Registro de empréstimo não encontrado.")
+    if mov["status"] == "DEVOLVIDO":
+        conn.close()
+        raise ValueError("Este equipamento já foi devolvido.")
+
+    nova_obs = mov["observacao"] or ""
+    if observacao_devolucao.strip():
+        nova_obs = f"{nova_obs} | Devolução: {observacao_devolucao.strip()}".strip(" |")
+
+    conn.execute(
+        "UPDATE equipamentos SET quantidade_disponivel = quantidade_disponivel + ? WHERE id = ?",
+        (int(mov["quantidade"]), mov["equipamento_id"]),
+    )
+    conn.execute(
+        """
+        UPDATE movimentacoes_equipamentos
+        SET status = 'DEVOLVIDO',
+            data_devolucao = ?,
+            responsavel_devolucao = ?,
+            observacao = ?
+        WHERE id = ?
+        """,
+        (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), responsavel_devolucao, nova_obs, movimentacao_id),
+    )
+    conn.commit()
+    conn.close()
+
+
+def listar_movimentacoes_equipamentos(
+    obra_id: Optional[int] = None,
+    status: Optional[str] = None,
+) -> list[dict]:
+    conn = conectar()
+    query = """
+        SELECT me.id, o.nome AS obra_nome,
+               eq.codigo AS equipamento_codigo, eq.nome AS equipamento_nome,
+               c.matricula, c.nome AS colaborador_nome, c.funcao,
+               me.quantidade, me.data_entrega, me.data_devolucao,
+               me.status, me.responsavel_entrega, me.responsavel_devolucao, me.observacao
+        FROM movimentacoes_equipamentos me
+        JOIN equipamentos eq ON eq.id = me.equipamento_id
+        JOIN colaboradores c ON c.id = me.colaborador_id
+        JOIN obras o ON o.id = me.obra_id
+        WHERE 1=1
+    """
+    params = []
+    if obra_id:
+        query += " AND me.obra_id = ?"
+        params.append(obra_id)
+    if status and status != "TODOS":
+        query += " AND me.status = ?"
+        params.append(status)
+
+    query += " ORDER BY me.status DESC, me.data_entrega DESC"
+    rows = conn.execute(query, params).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+# ===================== ALERTAS E RESUMOS =====================
+
+def obter_alertas(obra_id: Optional[int] = None, dias_aviso_epi: int = 15) -> dict:
+    conn = conectar()
+    hoje = date.today()
+    limite_vencer = (hoje + timedelta(days=dias_aviso_epi)).isoformat()
+
+    filtro = "WHERE m.obra_id = ?" if obra_id else ""
+    params = (obra_id,) if obra_id else ()
+    materiais_criticos = [
+        dict(r)
+        for r in conn.execute(
+            f"""
+            SELECT o.nome AS obra_nome, m.codigo, m.nome, m.unidade, m.quantidade_atual, m.estoque_minimo
+            FROM materiais m
+            JOIN obras o ON o.id = m.obra_id
+            {filtro} {"AND" if filtro else "WHERE"} m.quantidade_atual <= m.estoque_minimo
+            ORDER BY o.nome, m.nome
+            """,
+            params,
+        ).fetchall()
+    ]
+
+    filtro_e = "WHERE e.obra_id = ?" if obra_id else ""
+    epis_criticos = [
+        dict(r)
+        for r in conn.execute(
+            f"""
+            SELECT o.nome AS obra_nome, e.codigo, e.nome, e.ca, e.quantidade_atual, e.estoque_minimo
+            FROM epis e
+            JOIN obras o ON o.id = e.obra_id
+            {filtro_e} {"AND" if filtro_e else "WHERE"} e.quantidade_atual <= e.estoque_minimo
+            ORDER BY o.nome, e.nome
+            """,
+            params,
+        ).fetchall()
+    ]
+
+    filtro_ent = "WHERE ee.obra_id = ?" if obra_id else ""
+    entregas_atuais = conn.execute(
+        f"""
+        SELECT o.nome AS obra_nome, c.matricula, c.nome AS colaborador, c.funcao,
+               e.nome AS epi_nome, MAX(ee.data_validade) AS ultima_validade
+        FROM entregas_epi ee
+        JOIN colaboradores c ON c.id = ee.colaborador_id
+        JOIN epis e ON e.id = ee.epi_id
+        JOIN obras o ON o.id = ee.obra_id
+        {filtro_ent}
+        GROUP BY ee.obra_id, ee.colaborador_id, ee.epi_id
+        """,
+        params,
+    ).fetchall()
+
+    epis_vencidos = []
+    epis_a_vencer = []
+    for row in entregas_atuais:
+        item = dict(row)
+        val = item["ultima_validade"]
+        if val < hoje.isoformat():
+            item["status"] = "VENCIDO"
+            epis_vencidos.append(item)
+        elif val <= limite_vencer:
+            item["status"] = "A VENCER"
+            epis_a_vencer.append(item)
+
+    filtro_f = "WHERE c.obra_id = ?" if obra_id else ""
+    sem_epi_obrigatorio = [
+        dict(r)
+        for r in conn.execute(
+            f"""
+            SELECT o.nome AS obra_nome, c.matricula, c.nome AS colaborador, c.funcao, e.nome AS epi_nome
+            FROM colaboradores c
+            JOIN funcao_epi fe ON fe.obra_id = c.obra_id AND LOWER(fe.funcao) = LOWER(c.funcao)
+            JOIN epis e ON e.id = fe.epi_id
+            JOIN obras o ON o.id = c.obra_id
+            LEFT JOIN entregas_epi ee
+              ON ee.obra_id = c.obra_id AND ee.colaborador_id = c.id AND ee.epi_id = fe.epi_id
+            {filtro_f} {"AND" if filtro_f else "WHERE"} c.ativo = 1 AND ee.id IS NULL
+            ORDER BY o.nome, c.nome
+            """,
+            params,
+        ).fetchall()
+    ]
+
+    conn.close()
+    return {
+        "materiais_criticos": materiais_criticos,
+        "epis_criticos": epis_criticos,
+        "epis_vencidos": epis_vencidos,
+        "epis_a_vencer": epis_a_vencer,
+        "sem_epi_obrigatorio": sem_epi_obrigatorio,
+    }

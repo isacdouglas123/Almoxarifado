@@ -1,93 +1,58 @@
-import hashlib
-import secrets
-from datetime import datetime, timedelta
+from datetime import date, timedelta
 from conexao import conectar, inicializar_banco
+from regras import (
+    cadastrar_colaborador,
+    cadastrar_epi,
+    cadastrar_equipamento,
+    cadastrar_material,
+    criar_obra,
+    criar_usuario,
+    entregar_epi,
+    entregar_equipamento,
+    vincular_epi_funcao,
+)
 
-def gerar_hash_senha(senha: str, sal: str = None):
-    if not sal:
-        sal = secrets.token_hex(16)
-    h = hashlib.sha256((sal + senha).encode("utf-8")).hexdigest()
-    return h, sal
 
-def popular_banco():
+def popular_dados_iniciais() -> None:
     inicializar_banco()
     conn = conectar()
-    cur = conn.cursor()
+    qtd_users = conn.execute("SELECT COUNT(*) AS total FROM usuarios").fetchone()["total"]
+    conn.close()
 
-    if cur.execute("SELECT COUNT(*) FROM usuarios").fetchone()[0] > 0:
-        conn.close()
+    if qtd_users > 0:
         return
 
-    # Obras iniciais de exemplo
-    obras = [
-        ("OBRA-01", "Unidade Refinaria Potiguar", "Guamaré / RN", 1),
-        ("OBRA-02", "Base Operacional Mossoró", "Mossoró / RN", 1),
-    ]
-    cur.executemany("INSERT INTO obras VALUES (?, ?, ?, ?)", obras)
+    obra1 = criar_obra("OBRA-01", "Obra Base Mossoró", "Vipetro", "Mossoró-RN")
+    obra2 = criar_obra("OBRA-02", "Obra Estação Canto do Amaro", "Vipetro", "Mossoró-RN")
 
-    # Login Master exclusivo + logins das obras de exemplo
-    usuarios = [
-        ("master", "vipetro2026", "master", None),
-        ("obra1", "obra123", "obra", "OBRA-01"),
-        ("obra2", "obra123", "obra", "OBRA-02"),
-    ]
-    for user, pwd, perf, obra in usuarios:
-        h, s = gerar_hash_senha(pwd)
-        cur.execute(
-            "INSERT INTO usuarios (username, senha_hash, sal, perfil, obra_codigo, ativo) VALUES (?, ?, ?, ?, ?, 1)",
-            (user, h, s, perf, obra)
-        )
+    criar_usuario("Gestor Master Vipetro", "master", "123456", "master")
+    criar_usuario("Almoxarife Obra 01", "obra1", "123456", "obra", obra1)
+    criar_usuario("Almoxarife Obra 02", "obra2", "123456", "obra", obra2)
 
-    # Colaboradores isolados por obra
-    colaboradores = [
-        ("VIP101", "OBRA-01", "Carlos Silva", "Manutenção", "Eletricista Industrial", "2025-01-10", "ativo"),
-        ("VIP102", "OBRA-01", "João Pereira", "Montagem", "Soldador", "2025-02-15", "ativo"),
-        ("VIP103", "OBRA-01", "Roberto Lima", "Operações", "Auxiliar", "2024-11-20", "inativo"),
-        ("VIP201", "OBRA-02", "Marcos Souza", "Caldeiraria", "Soldador", "2025-03-01", "ativo"),
-        ("VIP202", "OBRA-02", "Ana Oliveira", "SMS", "Técnico de Segurança", "2025-03-10", "ativo"),
-    ]
-    cur.executemany("INSERT INTO colaboradores VALUES (?, ?, ?, ?, ?, ?, ?)", colaboradores)
+    c1 = cadastrar_colaborador(obra1, "MAT001", "Carlos Henrique", "Soldador")
+    cadastrar_colaborador(obra1, "MAT002", "João Batista", "Ajudante")
+    cadastrar_colaborador(obra2, "MAT003", "Marcos Silva", "Eletricista")
 
-    # Materiais próprios de cada obra
-    materiais = [
-        ("OBRA-01", "MAT-E01", "Cabo Flexível 2,5mm Preto", "m", 100.0, 250.0),
-        ("OBRA-01", "MAT-E02", "Disjuntor DIN 20A Monopolar", "un", 15.0, 8.0),
-        ("OBRA-01", "MAT-M01", "Válvula Esfera Aço Inox 2\"", "un", 10.0, 24.0),
-        ("OBRA-02", "MAT-S01", "Eletrodo E7018 3,25mm", "kg", 20.0, 50.0),
-        ("OBRA-02", "MAT-M02", "Flange Cego Aço Carbono 4\"", "un", 12.0, 6.0),
-    ]
-    cur.executemany("INSERT INTO materiais VALUES (?, ?, ?, ?, ?, ?)", materiais)
+    cadastrar_material(obra1, "MAT-CIM", "Cimento CP II 50kg", "Civil", "SC", 40, 15, 38.50)
+    cadastrar_material(obra1, "MAT-ELE", "Eletrodo 7018 3,25mm", "Solda", "KG", 12, 20, 42.00)
+    cadastrar_material(obra2, "MAT-CAB", "Cabo Flexível 4mm", "Elétrica", "M", 180, 100, 4.90)
 
-    # EPIs próprios de cada obra
-    epis = [
-        ("OBRA-01", "EPI-01", "Capacete de Segurança Classe B", "CA-31469", 365, 40),
-        ("OBRA-01", "EPI-02", "Luva Isolante de Borracha Classe 0", "CA-28910", 180, 15),
-        ("OBRA-01", "EPI-05", "Protetor Auricular Plug Silicone", "CA-18189", 30, 100),
-        ("OBRA-02", "EPI-01", "Capacete de Segurança Classe B", "CA-31469", 365, 25),
-        ("OBRA-02", "EPI-03", "Óculos de Proteção Antirrisco", "CA-11268", 90, 35),
-    ]
-    cur.executemany("INSERT INTO epis VALUES (?, ?, ?, ?, ?, ?)", epis)
+    e1 = cadastrar_epi(obra1, "EPI-CAP", "Capacete Classe B", "CA 31469", 365, 25, 10)
+    e2 = cadastrar_epi(obra1, "EPI-LUV", "Luva de Raspa", "CA 15220", 30, 6, 10)
+    cadastrar_epi(obra2, "EPI-BOT", "Bota com Biqueira Composite", "CA 40120", 180, 14, 5)
 
-    matriz = [
-        ("OBRA-01", "Eletricista Industrial", "EPI-01"),
-        ("OBRA-01", "Eletricista Industrial", "EPI-02"),
-        ("OBRA-01", "Soldador", "EPI-01"),
-        ("OBRA-01", "Soldador", "EPI-05"),
-        ("OBRA-02", "Soldador", "EPI-01"),
-        ("OBRA-02", "Soldador", "EPI-03"),
-    ]
-    cur.executemany("INSERT INTO funcao_epi VALUES (?, ?, ?)", matriz)
+    vincular_epi_funcao(obra1, "Soldador", e1)
+    vincular_epi_funcao(obra1, "Soldador", e2)
+    vincular_epi_funcao(obra1, "Ajudante", e1)
 
-    hoje = datetime.now()
-    entregas = [
-        ("OBRA-01", "VIP101", "EPI-01", 1, (hoje - timedelta(days=30)).strftime("%Y-%m-%d"), (hoje + timedelta(days=335)).strftime("%Y-%m-%d"), "obra1"),
-        ("OBRA-01", "VIP102", "EPI-05", 1, (hoje - timedelta(days=35)).strftime("%Y-%m-%d"), (hoje - timedelta(days=5)).strftime("%Y-%m-%d"), "obra1"),
-        ("OBRA-02", "VIP201", "EPI-03", 1, (hoje - timedelta(days=80)).strftime("%Y-%m-%d"), (hoje + timedelta(days=10)).strftime("%Y-%m-%d"), "obra2"),
-    ]
-    cur.executemany(
-        "INSERT INTO entregas_epi (obra_codigo, matricula_colaborador, epi_codigo, quantidade, data_entrega, data_prevista_troca, usuario_responsavel) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        entregas
-    )
+    entregar_epi(obra1, c1, e1, 1, (date.today() - timedelta(days=10)).isoformat(), "Entrega inicial")
+    entregar_epi(obra1, c1, e2, 1, (date.today() - timedelta(days=40)).isoformat(), "Troca mensal")
 
-    conn.commit()
-    conn.close()
+    eq1 = cadastrar_equipamento(obra1, "EQP-FUR", "Furadeira de Impacto Bosch", "Elétrica", 4)
+    cadastrar_equipamento(obra1, "EQP-ESM", "Esmerilhadeira 4.1/2", "Elétrica", 3)
+    entregar_equipamento(obra1, eq1, c1, 1, "Almoxarife Obra 01", "Uso na frente de solda")
+
+
+if __name__ == "__main__":
+    popular_dados_iniciais()
+    print("Banco populado com sucesso!")
