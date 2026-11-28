@@ -45,6 +45,7 @@ class EpiObra:
     validade_dias: int
     quantidade_atual: int
     estoque_minimo: int
+    valor_unitario: float = 0.0
 
 
 @dataclass
@@ -56,3 +57,4 @@ class EquipamentoObra:
     categoria: str
     quantidade_total: int
     quantidade_disponivel: int
+    valor_unitario: float = 0.0

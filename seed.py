@@ -37,9 +37,9 @@ def popular_dados_iniciais() -> None:
     cadastrar_material(obra1, "MAT-ELE", "Eletrodo 7018 3,25mm", "Solda", "KG", 12, 20, 42.00)
     cadastrar_material(obra2, "MAT-CAB", "Cabo Flexível 4mm", "Elétrica", "M", 180, 100, 4.90)
 
-    e1 = cadastrar_epi(obra1, "EPI-CAP", "Capacete Classe B", "CA 31469", 365, 25, 10)
-    e2 = cadastrar_epi(obra1, "EPI-LUV", "Luva de Raspa", "CA 15220", 30, 6, 10)
-    cadastrar_epi(obra2, "EPI-BOT", "Bota com Biqueira Composite", "CA 40120", 180, 14, 5)
+    e1 = cadastrar_epi(obra1, "EPI-CAP", "Capacete Classe B", "CA 31469", 365, 25, 10, 45.00)
+    e2 = cadastrar_epi(obra1, "EPI-LUV", "Luva de Raspa", "CA 15220", 30, 6, 10, 18.50)
+    cadastrar_epi(obra2, "EPI-BOT", "Bota com Biqueira Composite", "CA 40120", 180, 14, 5, 115.00)
 
     vincular_epi_funcao(obra1, "Soldador", e1)
     vincular_epi_funcao(obra1, "Soldador", e2)
@@ -48,8 +48,8 @@ def popular_dados_iniciais() -> None:
     entregar_epi(obra1, c1, e1, 1, (date.today() - timedelta(days=10)).isoformat(), "Entrega inicial")
     entregar_epi(obra1, c1, e2, 1, (date.today() - timedelta(days=40)).isoformat(), "Troca mensal")
 
-    eq1 = cadastrar_equipamento(obra1, "EQP-FUR", "Furadeira de Impacto Bosch", "Elétrica", 4)
-    cadastrar_equipamento(obra1, "EQP-ESM", "Esmerilhadeira 4.1/2", "Elétrica", 3)
+    eq1 = cadastrar_equipamento(obra1, "EQP-FUR", "Furadeira de Impacto Bosch", "Elétrica", 4, 680.00)
+    cadastrar_equipamento(obra1, "EQP-ESM", "Esmerilhadeira 4.1/2", "Elétrica", 3, 420.00)
     entregar_equipamento(obra1, eq1, c1, 1, "Almoxarife Obra 01", "Uso na frente de solda")
 
 

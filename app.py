@@ -1,3 +1,4 @@
+
 import base64
 from datetime import date, timedelta
 from io import BytesIO
@@ -10,6 +11,7 @@ from PIL import Image, ImageChops
 
 from regras import (
     ajustar_estoque_material,
+    atualizar_valor_equipamento,
     autenticar_usuario,
     cadastrar_colaborador,
     cadastrar_epi,
@@ -35,7 +37,7 @@ from regras import (
     listar_usuarios,
     movimentar_material,
     obter_alertas,
-    resumo_financeiro_materiais,
+    resumo_financeiro_completo,
     vincular_epi_funcao,
 )
 from seed import popular_dados_iniciais
@@ -118,15 +120,22 @@ def formatar_moeda(valor: float) -> str:
     return f"R$ {valor:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
 
-def render_kpi_cards(cards: list[tuple[str, str]]) -> None:
+def render_kpi_cards(cards: list[tuple]) -> None:
     cols = st.columns(len(cards))
-    for col, (titulo, valor) in zip(cols, cards):
+    for col, item in zip(cols, cards):
+        titulo = item[0]
+        valor = item[1]
+        subtitulo = item[2] if len(item) > 2 else ""
+        destaque = item[3] if len(item) > 3 else False
+        classe_card = "kpi-card kpi-card-highlight" if destaque else "kpi-card"
+        sub_html = f'<div class="kpi-sub">{subtitulo}</div>' if subtitulo else ""
         with col:
             st.markdown(
                 f"""
-                <div class="kpi-card">
+                <div class="{classe_card}">
                     <div class="kpi-title">{titulo}</div>
                     <div class="kpi-value">{valor}</div>
+                    {sub_html}
                 </div>
                 """,
                 unsafe_allow_html=True,
@@ -296,7 +305,7 @@ if "usuario_logado" not in st.session_state:
 
 user = st.session_state["usuario_logado"]
 
-# ===================== ESTILO PRINCIPAL (SIDEBAR LIMPA + LOGO TOPO ESQUERDO) =====================
+# ===================== ESTILO PRINCIPAL =====================
 st.markdown(
     """
     <style>
@@ -423,25 +432,52 @@ st.markdown(
 
     .kpi-card {
         background: #FFFFFF;
-        padding: 16px 18px;
+        padding: 15px 17px;
         border-radius: 10px;
         border: 1px solid #E2E8F0;
         border-left: 5px solid #1649B8;
         box-shadow: 0 2px 8px rgba(15, 39, 68, 0.05);
         margin-bottom: 12px;
     }
+    .kpi-card-highlight {
+        background: linear-gradient(135deg, #0B1F3A 0%, #1649B8 100%);
+        border: none;
+        border-left: 5px solid #38BDF8;
+    }
+    .kpi-card-highlight .kpi-title {
+        color: #BAE6FD;
+    }
+    .kpi-card-highlight .kpi-value {
+        color: #FFFFFF;
+    }
+    .kpi-card-highlight .kpi-sub {
+        color: #E2E8F0;
+    }
     .kpi-title {
-        font-size: 0.78rem;
+        font-size: 0.76rem;
         color: #64748B;
         font-weight: 700;
         text-transform: uppercase;
         letter-spacing: 0.5px;
     }
     .kpi-value {
-        font-size: 1.55rem;
+        font-size: 1.45rem;
         color: #0F172A;
         font-weight: 800;
         margin-top: 4px;
+    }
+    .kpi-sub {
+        font-size: 0.75rem;
+        color: #64748B;
+        margin-top: 4px;
+    }
+    .section-label {
+        font-size: 0.82rem;
+        font-weight: 700;
+        color: #475569;
+        text-transform: uppercase;
+        letter-spacing: 0.6px;
+        margin: 6px 0 8px 0;
     }
     </style>
     """,
@@ -535,11 +571,27 @@ st.markdown(
 # ===================== 1. DASHBOARD GERENCIAL =====================
 if pagina == "Dashboard Gerencial":
     alertas = obter_alertas(obra_filtro_id)
-    fin = resumo_financeiro_materiais(obra_filtro_id)
+    fin = resumo_financeiro_completo(obra_filtro_id)
     eqps = listar_movimentacoes_equipamentos(obra_filtro_id, status="EM USO")
 
+    st.markdown('<div class="section-label">Patrimônio e Estoque Atual (Quanto Tenho Agora)</div>', unsafe_allow_html=True)
     render_kpi_cards([
-        ("Valor Total em Estoque", formatar_moeda(fin["valor_total_estoque"])),
+        ("Estoque de Materiais", formatar_moeda(fin["materiais_atual"]), "Saldo atual em almoxarifado", False),
+        ("Estoque de EPIs", formatar_moeda(fin["epis_atual"]), "Saldo atual disponível", False),
+        ("Equipamentos e Ferramentas", formatar_moeda(fin["equipamentos_atual"]), "Patrimônio atual cadastrado", False),
+        ("Total Atual (Soma dos 3)", formatar_moeda(fin["total_atual"]), "Materiais + EPIs + Equipamentos", True),
+    ])
+
+    st.markdown('<div class="section-label">Total de Entradas (Acumulado)</div>', unsafe_allow_html=True)
+    render_kpi_cards([
+        ("Entrada de Materiais", formatar_moeda(fin["materiais_entradas"]), "Total de entradas de materiais", False),
+        ("Entrada de EPIs", formatar_moeda(fin["epis_entradas"]), "Total de entradas de EPIs", False),
+        ("Entrada de Equip. / Ferramentas", formatar_moeda(fin["equipamentos_entradas"]), "Total cadastrado / adquirido", False),
+        ("Total de Entradas (Soma dos 3)", formatar_moeda(fin["total_entradas_geral"]), "Materiais + EPIs + Equipamentos", True),
+    ])
+
+    st.markdown('<div class="section-label">Indicadores Operacionais</div>', unsafe_allow_html=True)
+    render_kpi_cards([
         ("Materiais Críticos", str(len(alertas["materiais_criticos"]))),
         ("EPIs Vencidos", str(len(alertas["epis_vencidos"]))),
         ("Equipamentos em Uso", str(len(eqps))),
@@ -751,81 +803,147 @@ elif pagina == "Financeiro":
     else:
         obra_fin_id = user["obra_id"]
 
-    fin = resumo_financeiro_materiais(obra_fin_id)
-    ranking = fin["materiais_ranking"]
-    maior_peso = f"{ranking[0]['nome']} ({ranking[0]['peso_percentual']:.1f}%)" if ranking and fin["valor_total_estoque"] > 0 else "-"
+    fin = resumo_financeiro_completo(obra_fin_id)
 
+    st.markdown('<div class="section-label">Saldo Atual por Categoria (Quanto Tenho Agora)</div>', unsafe_allow_html=True)
     render_kpi_cards([
-        ("Valor Total em Estoque", formatar_moeda(fin["valor_total_estoque"])),
-        ("Total de Itens Avaliados", str(fin["total_itens"])),
-        ("Maior Peso de Custo", maior_peso),
+        ("Estoque de Materiais", formatar_moeda(fin["materiais_atual"]), "", False),
+        ("Estoque de EPIs", formatar_moeda(fin["epis_atual"]), "", False),
+        ("Equipamentos e Ferramentas", formatar_moeda(fin["equipamentos_atual"]), "", False),
+        ("Total Atual (Soma dos 3)", formatar_moeda(fin["total_atual"]), "Patrimônio líquido em mãos", True),
     ])
 
-    if obra_fin_id is None and fin["resumo_por_obra"]:
-        st.subheader("Consolidado Financeiro por Obra")
-        df_obras_fin = pd.DataFrame(fin["resumo_por_obra"])
-        df_obras_fin.columns = ["Obra", "Qtd. de Materiais", "Valor em Estoque (R$)", "Participação (%)"]
-        df_obras_fin["Participação (%)"] = df_obras_fin["Participação (%)"].round(2)
+    st.markdown('<div class="section-label">Total de Entradas por Categoria (Acumulado)</div>', unsafe_allow_html=True)
+    render_kpi_cards([
+        ("Entrada de Materiais", formatar_moeda(fin["materiais_entradas"]), "Total acumulado de entradas", False),
+        ("Entrada de EPIs", formatar_moeda(fin["epis_entradas"]), "Total acumulado de entradas", False),
+        ("Entrada de Equip. / Ferramentas", formatar_moeda(fin["equipamentos_entradas"]), "Total cadastrado / adquirido", False),
+        ("Total de Entradas (Soma dos 3)", formatar_moeda(fin["total_entradas_geral"]), "Materiais + EPIs + Equipamentos", True),
+    ])
 
-        c_tab, c_graf = st.columns([1.2, 1])
-        with c_tab:
-            st.dataframe(df_obras_fin, use_container_width=True, hide_index=True)
-        with c_graf:
-            if df_obras_fin["Valor em Estoque (R$)"].sum() > 0:
-                chart_obra = (
-                    alt.Chart(df_obras_fin)
+    f_tab1, f_tab2, f_tab3, f_tab4 = st.tabs([
+        "Consolidado por Obra",
+        "Custos de Materiais",
+        "Custos de EPIs",
+        "Patrimônio Equipamentos",
+    ])
+
+    with f_tab1:
+        if fin["consolidado_obras"]:
+            df_cons = pd.DataFrame(fin["consolidado_obras"])
+            df_cons.columns = [
+                "Obra",
+                "Materiais Atual (R$)",
+                "EPIs Atual (R$)",
+                "Equipamentos Atual (R$)",
+                "Total Atual (R$)",
+                "Entrada Materiais (R$)",
+                "Entrada EPIs (R$)",
+                "Entrada Equipamentos (R$)",
+                "Total Entradas (R$)",
+            ]
+            st.dataframe(df_cons, use_container_width=True, hide_index=True)
+            st.download_button(
+                "Baixar Consolidado Financeiro CSV",
+                df_cons.to_csv(index=False).encode("utf-8-sig"),
+                file_name="consolidado_financeiro_obras.csv",
+                mime="text/csv",
+            )
+
+            df_chart = pd.DataFrame([
+                {"Categoria": "Entrada Materiais", "Valor (R$)": fin["materiais_entradas"]},
+                {"Categoria": "Entrada EPIs", "Valor (R$)": fin["epis_entradas"]},
+                {"Categoria": "Entrada Equipamentos", "Valor (R$)": fin["equipamentos_entradas"]},
+            ])
+            if df_chart["Valor (R$)"].sum() > 0:
+                st.subheader("Composição de Entradas por Categoria")
+                chart_comp = (
+                    alt.Chart(df_chart)
                     .mark_bar(color="#1649B8")
                     .encode(
-                        x=alt.X("Valor em Estoque (R$):Q", title="Valor em Estoque (R$)"),
-                        y=alt.Y("Obra:N", sort="-x", title=None),
-                        tooltip=["Obra", "Qtd. de Materiais", "Valor em Estoque (R$)", "Participação (%)"],
+                        x=alt.X("Valor (R$):Q", title="Valor (R$)"),
+                        y=alt.Y("Categoria:N", sort="-x", title=None),
+                        tooltip=["Categoria", "Valor (R$)"],
                     )
-                    .properties(height=220)
+                    .properties(height=210)
                 )
-                st.altair_chart(chart_obra, use_container_width=True)
-        st.divider()
+                st.altair_chart(chart_comp, use_container_width=True)
+        else:
+            st.info("Nenhum dado financeiro disponível.")
 
-    if ranking:
-        df_fin = pd.DataFrame(ranking)[
-            ["obra_nome", "codigo", "nome", "quantidade_atual", "unidade", "valor_unitario", "valor_total", "peso_percentual"]
-        ]
-        df_fin.columns = [
-            "Obra", "Código", "Material", "Qtd. Atual", "Unid.",
-            "Valor Unit. (R$)", "Valor Total (R$)", "Peso no Custo (%)",
-        ]
-        df_fin["Peso no Custo (%)"] = df_fin["Peso no Custo (%)"].round(2)
-
-        st.subheader("Ranking de Materiais por Peso de Custo (Maior para Menor)")
-        st.dataframe(df_fin, use_container_width=True, hide_index=True)
-
-        csv_fin = df_fin.to_csv(index=False).encode("utf-8-sig")
-        st.download_button("Baixar Relatório Financeiro CSV", csv_fin, file_name="financeiro_estoque.csv", mime="text/csv")
-
-        top10 = df_fin.head(10)
-        if not top10.empty and top10["Valor Total (R$)"].sum() > 0:
-            st.subheader("Top 10 Materiais por Valor em Estoque")
-            chart = (
-                alt.Chart(top10)
-                .mark_bar(color="#0B1F3A")
-                .encode(
-                    x=alt.X("Valor Total (R$):Q", title="Valor Total (R$)"),
-                    y=alt.Y("Material:N", sort="-x", title="Material"),
-                    tooltip=["Obra", "Material", "Qtd. Atual", "Valor Unit. (R$)", "Valor Total (R$)", "Peso no Custo (%)"],
-                )
-                .properties(height=360)
+    with f_tab2:
+        ranking_mat = fin["materiais_ranking"]
+        if ranking_mat:
+            df_fin_mat = pd.DataFrame(ranking_mat)[
+                ["obra_nome", "codigo", "nome", "quantidade_atual", "unidade", "valor_unitario", "valor_total", "peso_percentual"]
+            ]
+            df_fin_mat.columns = [
+                "Obra", "Código", "Material", "Qtd. Atual", "Unid.",
+                "Valor Unit. (R$)", "Valor Total (R$)", "Peso no Estoque Mat. (%)",
+            ]
+            df_fin_mat["Peso no Estoque Mat. (%)"] = df_fin_mat["Peso no Estoque Mat. (%)"].round(2)
+            st.dataframe(df_fin_mat, use_container_width=True, hide_index=True)
+            st.download_button(
+                "Baixar Financeiro Materiais CSV",
+                df_fin_mat.to_csv(index=False).encode("utf-8-sig"),
+                file_name="financeiro_materiais.csv",
+                mime="text/csv",
             )
-            st.altair_chart(chart, use_container_width=True)
-    else:
-        st.info("Nenhum material cadastrado para análise financeira.")
+        else:
+            st.info("Nenhum material cadastrado.")
+
+    with f_tab3:
+        ranking_epi = fin["epis_ranking"]
+        if ranking_epi:
+            df_fin_epi = pd.DataFrame(ranking_epi)[
+                ["obra_nome", "codigo", "nome", "ca", "quantidade_atual", "valor_unitario", "valor_total", "peso_percentual"]
+            ]
+            df_fin_epi.columns = [
+                "Obra", "Código", "EPI", "CA", "Qtd. Atual",
+                "Valor Unit. (R$)", "Valor Total (R$)", "Peso no Estoque EPI (%)",
+            ]
+            df_fin_epi["Peso no Estoque EPI (%)"] = df_fin_epi["Peso no Estoque EPI (%)"].round(2)
+            st.dataframe(df_fin_epi, use_container_width=True, hide_index=True)
+            st.download_button(
+                "Baixar Financeiro EPIs CSV",
+                df_fin_epi.to_csv(index=False).encode("utf-8-sig"),
+                file_name="financeiro_epis.csv",
+                mime="text/csv",
+            )
+        else:
+            st.info("Nenhum EPI cadastrado.")
+
+    with f_tab4:
+        ranking_eqp = fin["equipamentos_ranking"]
+        if ranking_eqp:
+            df_fin_eqp = pd.DataFrame(ranking_eqp)[
+                ["obra_nome", "codigo", "nome", "categoria", "quantidade_total", "quantidade_disponivel", "valor_unitario", "valor_total", "peso_percentual"]
+            ]
+            df_fin_eqp.columns = [
+                "Obra", "Código", "Equipamento", "Categoria", "Qtd. Total", "Disponível",
+                "Valor Unit. (R$)", "Valor Total (R$)", "Peso no Patrimônio (%)",
+            ]
+            df_fin_eqp["Peso no Patrimônio (%)"] = df_fin_eqp["Peso no Patrimônio (%)"].round(2)
+            st.dataframe(df_fin_eqp, use_container_width=True, hide_index=True)
+            st.download_button(
+                "Baixar Financeiro Equipamentos CSV",
+                df_fin_eqp.to_csv(index=False).encode("utf-8-sig"),
+                file_name="financeiro_equipamentos.csv",
+                mime="text/csv",
+            )
+        else:
+            st.info("Nenhum equipamento cadastrado.")
 
 
 # ===================== 4. CONTROLE DE EPIs =====================
 elif pagina == "Controle de EPIs":
     epis = listar_epis(obra_filtro_id)
     total_unid_epi = sum(int(e["quantidade_atual"]) for e in epis)
+    valor_total_epi = sum(float(e["valor_total"] or 0) for e in epis)
     criticos_epi = sum(1 for e in epis if int(e["quantidade_atual"]) <= int(e["estoque_minimo"]))
 
     render_kpi_cards([
+        ("Valor em Estoque de EPIs", formatar_moeda(valor_total_epi)),
         ("Tipos de EPI Cadastrados", str(len(epis))),
         ("Unidades Disponíveis", str(total_unid_epi)),
         ("EPIs Abaixo do Mínimo", str(criticos_epi)),
@@ -840,7 +958,14 @@ elif pagina == "Controle de EPIs":
 
     with e_aba1:
         if epis:
-            st.dataframe(pd.DataFrame(epis), use_container_width=True, hide_index=True)
+            df_ep_list = pd.DataFrame(epis)[
+                ["obra_nome", "codigo", "nome", "ca", "validade_dias", "quantidade_atual", "estoque_minimo", "valor_unitario", "valor_total"]
+            ]
+            df_ep_list.columns = [
+                "Obra", "Código", "EPI", "CA", "Validade (dias)",
+                "Qtd. Atual", "Est. Mínimo", "Valor Unit. (R$)", "Valor Total (R$)",
+            ]
+            st.dataframe(df_ep_list, use_container_width=True, hide_index=True)
         else:
             st.info("Nenhum EPI cadastrado.")
 
@@ -853,12 +978,15 @@ elif pagina == "Controle de EPIs":
                 cod = st.text_input("Código", placeholder="EPI-01")
                 nome = st.text_input("Nome do EPI")
                 ca = st.text_input("Número do CA")
-                val_d = st.number_input("Validade (dias)", min_value=1, value=90)
-                qtd_i = st.number_input("Qtd. Inicial", min_value=0, value=10)
-                est_m = st.number_input("Estoque Mínimo", min_value=0, value=5)
+                c1_e, c2_e = st.columns(2)
+                val_d = c1_e.number_input("Validade (dias)", min_value=1, value=90)
+                val_u_epi = c2_e.number_input("Valor Unit. (R$)", min_value=0.0, step=0.50, format="%.2f")
+                c3_e, c4_e = st.columns(2)
+                qtd_i = c3_e.number_input("Qtd. Inicial", min_value=0, value=10)
+                est_m = c4_e.number_input("Estoque Mínimo", min_value=0, value=5)
                 if st.form_submit_button("Cadastrar EPI", type="primary"):
                     try:
-                        cadastrar_epi(obra_id_e, cod, nome, ca, val_d, qtd_i, est_m, user["nome"])
+                        cadastrar_epi(obra_id_e, cod, nome, ca, val_d, qtd_i, est_m, val_u_epi, user["nome"])
                         st.success("EPI cadastrado!")
                         st.rerun()
                     except Exception as e:
@@ -869,14 +997,25 @@ elif pagina == "Controle de EPIs":
             obra_id_ee = selecionar_obra_acao("epi_ent_obra")
             epis_ee = listar_epis(obra_id_ee) if obra_id_ee else []
             if epis_ee:
-                op_ee = {f"{e['codigo']} - {e['nome']} (Atual: {e['quantidade_atual']})": e["id"] for e in epis_ee}
+                op_ee = {
+                    f"{e['codigo']} - {e['nome']} (Atual: {e['quantidade_atual']} | Unit: {formatar_moeda(e['valor_unitario'])})": e
+                    for e in epis_ee
+                }
+                e_sel_label = st.selectbox("EPI", list(op_ee.keys()))
+                epi_sel = op_ee[e_sel_label]
                 with st.form("form_entrada_epi"):
-                    e_sel = st.selectbox("EPI", list(op_ee.keys()))
                     qtd_add = st.number_input("Quantidade de Entrada", min_value=1, value=10)
+                    val_u_ent = st.number_input(
+                        "Valor Unitário na Entrada (R$) — deixe 0 para manter o atual",
+                        min_value=0.0,
+                        value=float(epi_sel["valor_unitario"] or 0.0),
+                        step=0.50,
+                        format="%.2f",
+                    )
                     obs_e = st.text_input("Observação (NF / fornecedor)")
                     if st.form_submit_button("Registrar Entrada", type="primary"):
                         try:
-                            entrada_estoque_epi(obra_id_ee, op_ee[e_sel], qtd_add, user["nome"], obs_e)
+                            entrada_estoque_epi(obra_id_ee, epi_sel["id"], qtd_add, user["nome"], obs_e, val_u_ent)
                             st.success("Entrada de EPI registrada!")
                             st.rerun()
                         except Exception as e:
@@ -951,16 +1090,18 @@ elif pagina == "Equipamentos e Ferramentas":
     total_eq = sum(int(e["quantidade_total"]) for e in eqps)
     disp_eq = sum(int(e["quantidade_disponivel"]) for e in eqps)
     uso_eq = sum(int(e["quantidade_em_uso"]) for e in eqps)
+    valor_patrimonio_eq = sum(float(e["valor_total"] or 0) for e in eqps)
 
     render_kpi_cards([
-        ("Patrimônio Total", str(total_eq)),
+        ("Valor Patrimonial Total", formatar_moeda(valor_patrimonio_eq)),
+        ("Patrimônio Total (Unid.)", str(total_eq)),
         ("Disponíveis no Almoxarifado", str(disp_eq)),
         ("Em Uso nas Frentes", str(uso_eq)),
     ])
 
     q1, q2, q3, q4 = st.tabs([
         "Inventário",
-        "Cadastrar Equipamento",
+        "Cadastrar / Valor",
         "Entrega e Devolução",
         "Histórico",
     ])
@@ -968,28 +1109,62 @@ elif pagina == "Equipamentos e Ferramentas":
     with q1:
         if eqps:
             df_eq = pd.DataFrame(eqps)[
-                ["obra_nome", "codigo", "nome", "categoria", "quantidade_total", "quantidade_disponivel", "quantidade_em_uso"]
+                ["obra_nome", "codigo", "nome", "categoria", "quantidade_total", "quantidade_disponivel", "quantidade_em_uso", "valor_unitario", "valor_total"]
             ]
-            df_eq.columns = ["Obra", "Código", "Equipamento", "Categoria", "Total", "Disponível", "Em Uso"]
+            df_eq.columns = [
+                "Obra", "Código", "Equipamento", "Categoria", "Total",
+                "Disponível", "Em Uso", "Valor Unit. (R$)", "Valor Total (R$)",
+            ]
             st.dataframe(df_eq, use_container_width=True, hide_index=True)
         else:
             st.info("Nenhum equipamento cadastrado.")
 
     with q2:
-        st.subheader("Novo Equipamento / Ferramenta")
-        obra_id_eq = selecionar_obra_acao("eq_cad_obra")
-        with st.form("form_cad_eq"):
-            cod = st.text_input("Código / Patrimônio", placeholder="EQP-001")
-            nome = st.text_input("Nome do Equipamento/Ferramenta")
-            cat = st.text_input("Categoria", placeholder="Elétrica, Manual, Medição...")
-            qtd = st.number_input("Quantidade Total", min_value=1, value=1)
-            if st.form_submit_button("Cadastrar", type="primary"):
-                try:
-                    cadastrar_equipamento(obra_id_eq, cod, nome, cat, qtd)
-                    st.success("Equipamento cadastrado!")
-                    st.rerun()
-                except Exception as e:
-                    st.error(f"Erro: {e}")
+        col_eq1, col_eq2 = st.columns(2)
+        with col_eq1:
+            st.subheader("Novo Equipamento / Ferramenta")
+            obra_id_eq = selecionar_obra_acao("eq_cad_obra")
+            with st.form("form_cad_eq"):
+                cod = st.text_input("Código / Patrimônio", placeholder="EQP-001")
+                nome = st.text_input("Nome do Equipamento/Ferramenta")
+                cat = st.text_input("Categoria", placeholder="Elétrica, Manual, Medição...")
+                c_q1, c_q2 = st.columns(2)
+                qtd = c_q1.number_input("Quantidade Total", min_value=1, value=1)
+                val_u_eq = c_q2.number_input("Valor Unitário (R$)", min_value=0.0, step=1.0, format="%.2f")
+                if st.form_submit_button("Cadastrar", type="primary"):
+                    try:
+                        cadastrar_equipamento(obra_id_eq, cod, nome, cat, qtd, val_u_eq)
+                        st.success("Equipamento cadastrado!")
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Erro: {e}")
+
+        with col_eq2:
+            st.subheader("Atualizar Valor Unitário")
+            if eqps:
+                op_val_eq = {
+                    f"{e['obra_nome']} | {e['codigo']} - {e['nome']} (Atual: {formatar_moeda(e['valor_unitario'])})": e
+                    for e in eqps
+                }
+                eq_v_label = st.selectbox("Selecione o equipamento", list(op_val_eq.keys()))
+                eq_v_sel = op_val_eq[eq_v_label]
+                with st.form("form_att_val_eq"):
+                    novo_v_eq = st.number_input(
+                        "Novo Valor Unitário (R$)",
+                        min_value=0.0,
+                        value=float(eq_v_sel["valor_unitario"] or 0.0),
+                        step=1.0,
+                        format="%.2f",
+                    )
+                    if st.form_submit_button("Salvar Novo Valor", type="primary"):
+                        try:
+                            atualizar_valor_equipamento(eq_v_sel["id"], novo_v_eq)
+                            st.success("Valor unitário atualizado!")
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"Erro: {e}")
+            else:
+                st.info("Cadastre equipamentos para atualizar valores.")
 
     with q3:
         col_ent, col_dev = st.columns(2)

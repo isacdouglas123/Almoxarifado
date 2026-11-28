@@ -96,6 +96,7 @@ def inicializar_banco() -> None:
             validade_dias INTEGER NOT NULL DEFAULT 90,
             quantidade_atual INTEGER NOT NULL DEFAULT 0,
             estoque_minimo INTEGER NOT NULL DEFAULT 0,
+            valor_unitario REAL NOT NULL DEFAULT 0,
             UNIQUE(obra_id, codigo),
             FOREIGN KEY (obra_id) REFERENCES obras(id) ON DELETE CASCADE
         );
@@ -107,6 +108,7 @@ def inicializar_banco() -> None:
             colaborador_id INTEGER,
             tipo TEXT NOT NULL CHECK(tipo IN ('ENTRADA', 'SAIDA')),
             quantidade INTEGER NOT NULL,
+            valor_unitario REAL NOT NULL DEFAULT 0,
             responsavel TEXT,
             observacao TEXT,
             data_movimentacao TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -147,6 +149,7 @@ def inicializar_banco() -> None:
             categoria TEXT,
             quantidade_total INTEGER NOT NULL DEFAULT 1,
             quantidade_disponivel INTEGER NOT NULL DEFAULT 1,
+            valor_unitario REAL NOT NULL DEFAULT 0,
             UNIQUE(obra_id, codigo),
             FOREIGN KEY (obra_id) REFERENCES obras(id) ON DELETE CASCADE
         );
@@ -174,6 +177,10 @@ def inicializar_banco() -> None:
     _adicionar_coluna_se_nao_existir(conn, "movimentacoes_materiais", "valor_unitario", "REAL NOT NULL DEFAULT 0")
     _adicionar_coluna_se_nao_existir(conn, "movimentacoes_materiais", "quantidade_anterior", "REAL")
     _adicionar_coluna_se_nao_existir(conn, "movimentacoes_materiais", "quantidade_nova", "REAL")
+    _adicionar_coluna_se_nao_existir(conn, "epis", "valor_unitario", "REAL NOT NULL DEFAULT 0")
+    _adicionar_coluna_se_nao_existir(conn, "movimentacoes_epi", "valor_unitario", "REAL NOT NULL DEFAULT 0")
+    _adicionar_coluna_se_nao_existir(conn, "equipamentos", "valor_unitario", "REAL NOT NULL DEFAULT 0")
 
     conn.commit()
     conn.close()
+  

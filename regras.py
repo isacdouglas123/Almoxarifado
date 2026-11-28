@@ -1,3 +1,4 @@
+
 import hashlib
 from datetime import date, datetime, timedelta
 from typing import Optional
@@ -412,36 +413,108 @@ def listar_movimentacoes_materiais(
     return [dict(r) for r in rows]
 
 
-def resumo_financeiro_materiais(obra_id: Optional[int] = None) -> dict:
+def resumo_financeiro_completo(obra_id: Optional[int] = None) -> dict:
     materiais = listar_materiais(obra_id)
-    materiais_ordenados = sorted(materiais, key=lambda x: float(x["valor_total"] or 0), reverse=True)
-    valor_total_geral = sum(float(m["valor_total"] or 0) for m in materiais_ordenados)
+    epis = listar_epis(obra_id)
+    equipamentos = listar_equipamentos(obra_id)
 
-    por_obra_map: dict[str, dict] = {}
-    for m in materiais_ordenados:
-        vt = float(m["valor_total"] or 0)
-        m["peso_percentual"] = (vt / valor_total_geral * 100.0) if valor_total_geral > 0 else 0.0
-        chave_obra = f"{m['obra_codigo']} - {m['obra_nome']}"
-        if chave_obra not in por_obra_map:
-            por_obra_map[chave_obra] = {
-                "obra": chave_obra,
-                "qtd_itens": 0,
-                "valor_total": 0.0,
-            }
-        por_obra_map[chave_obra]["qtd_itens"] += 1
-        por_obra_map[chave_obra]["valor_total"] += vt
+    mat_atual = sum(float(m["valor_total"] or 0) for m in materiais)
+    epi_atual = sum(float(e["valor_total"] or 0) for e in epis)
+    eqp_atual = sum(float(eq["valor_total"] or 0) for eq in equipamentos)
+    total_atual = mat_atual + epi_atual + eqp_atual
 
-    resumo_obras = sorted(por_obra_map.values(), key=lambda x: x["valor_total"], reverse=True)
-    for ro in resumo_obras:
-        ro["participacao_percentual"] = (
-            (ro["valor_total"] / valor_total_geral * 100.0) if valor_total_geral > 0 else 0.0
-        )
+    conn = conectar()
+    filtro_mm = "WHERE obra_id = ?" if obra_id else ""
+    params = (obra_id,) if obra_id else ()
+
+    mm_totais = conn.execute(
+        f"""
+        SELECT
+            COALESCE(SUM(CASE WHEN tipo = 'ENTRADA' THEN ABS(quantidade) * COALESCE(valor_unitario, 0) ELSE 0 END), 0) AS entradas
+        FROM movimentacoes_materiais
+        {filtro_mm}
+        """,
+        params,
+    ).fetchone()
+
+    me_totais = conn.execute(
+        f"""
+        SELECT
+            COALESCE(SUM(CASE WHEN tipo = 'ENTRADA' THEN quantidade * COALESCE(valor_unitario, 0) ELSE 0 END), 0) AS entradas
+        FROM movimentacoes_epi
+        {filtro_mm}
+        """,
+        params,
+    ).fetchone()
+
+    obras_rows = conn.execute(
+        "SELECT id, codigo, nome FROM obras WHERE id = ? ORDER BY nome" if obra_id else "SELECT id, codigo, nome FROM obras ORDER BY nome",
+        params,
+    ).fetchall()
+
+    consolidado_obras = []
+    for ob in obras_rows:
+        oid = ob["id"]
+        chave = f"{ob['codigo']} - {ob['nome']}"
+        v_mat = sum(float(m["valor_total"] or 0) for m in materiais if m["obra_id"] == oid)
+        v_epi = sum(float(e["valor_total"] or 0) for e in epis if e["obra_id"] == oid)
+        v_eqp = sum(float(eq["valor_total"] or 0) for eq in equipamentos if eq["obra_id"] == oid)
+        v_atual_ob = v_mat + v_epi + v_eqp
+
+        ent_mat = conn.execute(
+            "SELECT COALESCE(SUM(ABS(quantidade) * COALESCE(valor_unitario, 0)), 0) AS total FROM movimentacoes_materiais WHERE obra_id = ? AND tipo = 'ENTRADA'",
+            (oid,),
+        ).fetchone()["total"]
+        ent_epi = conn.execute(
+            "SELECT COALESCE(SUM(quantidade * COALESCE(valor_unitario, 0)), 0) AS total FROM movimentacoes_epi WHERE obra_id = ? AND tipo = 'ENTRADA'",
+            (oid,),
+        ).fetchone()["total"]
+        ent_eqp = float(v_eqp)
+
+        consolidado_obras.append({
+            "obra": chave,
+            "materiais_atual": float(v_mat),
+            "epis_atual": float(v_epi),
+            "equipamentos_atual": float(v_eqp),
+            "total_atual": float(v_atual_ob),
+            "materiais_entradas": float(ent_mat),
+            "epis_entradas": float(ent_epi),
+            "equipamentos_entradas": ent_eqp,
+            "total_entradas": float(ent_mat) + float(ent_epi) + ent_eqp,
+        })
+
+    conn.close()
+
+    mat_entradas = float(mm_totais["entradas"])
+    epi_entradas = float(me_totais["entradas"])
+    eqp_entradas = eqp_atual
+    total_entradas_geral = mat_entradas + epi_entradas + eqp_entradas
+
+    materiais_rank = sorted(materiais, key=lambda x: float(x["valor_total"] or 0), reverse=True)
+    for m in materiais_rank:
+        m["peso_percentual"] = (float(m["valor_total"] or 0) / mat_atual * 100.0) if mat_atual > 0 else 0.0
+
+    epis_rank = sorted(epis, key=lambda x: float(x["valor_total"] or 0), reverse=True)
+    for e in epis_rank:
+        e["peso_percentual"] = (float(e["valor_total"] or 0) / epi_atual * 100.0) if epi_atual > 0 else 0.0
+
+    eqp_rank = sorted(equipamentos, key=lambda x: float(x["valor_total"] or 0), reverse=True)
+    for eq in eqp_rank:
+        eq["peso_percentual"] = (float(eq["valor_total"] or 0) / eqp_atual * 100.0) if eqp_atual > 0 else 0.0
 
     return {
-        "valor_total_estoque": valor_total_geral,
-        "total_itens": len(materiais_ordenados),
-        "materiais_ranking": materiais_ordenados,
-        "resumo_por_obra": resumo_obras,
+        "materiais_atual": mat_atual,
+        "epis_atual": epi_atual,
+        "equipamentos_atual": eqp_atual,
+        "total_atual": total_atual,
+        "materiais_entradas": mat_entradas,
+        "epis_entradas": epi_entradas,
+        "equipamentos_entradas": eqp_entradas,
+        "total_entradas_geral": total_entradas_geral,
+        "consolidado_obras": consolidado_obras,
+        "materiais_ranking": materiais_rank,
+        "epis_ranking": epis_rank,
+        "equipamentos_ranking": eqp_rank,
     }
 
 
@@ -455,6 +528,7 @@ def cadastrar_epi(
     validade_dias: int,
     quantidade_inicial: int,
     estoque_minimo: int,
+    valor_unitario: float = 0.0,
     responsavel: str = "Sistema",
 ) -> int:
     if not codigo.strip() or not nome.strip():
@@ -462,8 +536,8 @@ def cadastrar_epi(
     conn = conectar()
     cur = conn.execute(
         """
-        INSERT INTO epis (obra_id, codigo, nome, ca, validade_dias, quantidade_atual, estoque_minimo)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO epis (obra_id, codigo, nome, ca, validade_dias, quantidade_atual, estoque_minimo, valor_unitario)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             obra_id,
@@ -473,16 +547,17 @@ def cadastrar_epi(
             int(validade_dias),
             int(quantidade_inicial),
             int(estoque_minimo),
+            float(valor_unitario),
         ),
     )
     eid = cur.lastrowid
     if int(quantidade_inicial) > 0:
         conn.execute(
             """
-            INSERT INTO movimentacoes_epi (obra_id, epi_id, tipo, quantidade, responsavel, observacao)
-            VALUES (?, ?, 'ENTRADA', ?, ?, 'Saldo inicial do cadastro')
+            INSERT INTO movimentacoes_epi (obra_id, epi_id, tipo, quantidade, valor_unitario, responsavel, observacao)
+            VALUES (?, ?, 'ENTRADA', ?, ?, ?, 'Saldo inicial do cadastro')
             """,
-            (obra_id, eid, int(quantidade_inicial), responsavel),
+            (obra_id, eid, int(quantidade_inicial), float(valor_unitario), responsavel),
         )
     conn.commit()
     conn.close()
@@ -494,7 +569,8 @@ def listar_epis(obra_id: Optional[int] = None) -> list[dict]:
     if obra_id:
         rows = conn.execute(
             """
-            SELECT e.*, o.nome AS obra_nome
+            SELECT e.*, o.codigo AS obra_codigo, o.nome AS obra_nome,
+                   (e.quantidade_atual * COALESCE(e.valor_unitario, 0)) AS valor_total
             FROM epis e
             JOIN obras o ON o.id = e.obra_id
             WHERE e.obra_id = ?
@@ -505,7 +581,8 @@ def listar_epis(obra_id: Optional[int] = None) -> list[dict]:
     else:
         rows = conn.execute(
             """
-            SELECT e.*, o.nome AS obra_nome
+            SELECT e.*, o.codigo AS obra_codigo, o.nome AS obra_nome,
+                   (e.quantidade_atual * COALESCE(e.valor_unitario, 0)) AS valor_total
             FROM epis e
             JOIN obras o ON o.id = e.obra_id
             ORDER BY o.nome, e.nome
@@ -516,21 +593,37 @@ def listar_epis(obra_id: Optional[int] = None) -> list[dict]:
 
 
 def entrada_estoque_epi(
-    obra_id: int, epi_id: int, quantidade: int, responsavel: str = "Sistema", observacao: str = ""
+    obra_id: int,
+    epi_id: int,
+    quantidade: int,
+    responsavel: str = "Sistema",
+    observacao: str = "",
+    valor_unitario: Optional[float] = None,
 ) -> None:
     if quantidade <= 0:
         raise ValueError("Quantidade deve ser maior que zero.")
     conn = conectar()
+    epi = conn.execute(
+        "SELECT valor_unitario FROM epis WHERE id = ? AND obra_id = ?",
+        (epi_id, obra_id),
+    ).fetchone()
+    if not epi:
+        conn.close()
+        raise ValueError("EPI não encontrado para esta obra.")
+
+    val_atual = float(epi["valor_unitario"] or 0.0)
+    novo_valor_unit = float(valor_unitario) if (valor_unitario is not None and valor_unitario > 0) else val_atual
+
     conn.execute(
-        "UPDATE epis SET quantidade_atual = quantidade_atual + ? WHERE id = ? AND obra_id = ?",
-        (int(quantidade), epi_id, obra_id),
+        "UPDATE epis SET quantidade_atual = quantidade_atual + ?, valor_unitario = ? WHERE id = ? AND obra_id = ?",
+        (int(quantidade), novo_valor_unit, epi_id, obra_id),
     )
     conn.execute(
         """
-        INSERT INTO movimentacoes_epi (obra_id, epi_id, tipo, quantidade, responsavel, observacao)
-        VALUES (?, ?, 'ENTRADA', ?, ?, ?)
+        INSERT INTO movimentacoes_epi (obra_id, epi_id, tipo, quantidade, valor_unitario, responsavel, observacao)
+        VALUES (?, ?, 'ENTRADA', ?, ?, ?, ?)
         """,
-        (obra_id, epi_id, int(quantidade), responsavel, observacao.strip() or "Reposição de estoque"),
+        (obra_id, epi_id, int(quantidade), novo_valor_unit, responsavel, observacao.strip() or "Reposição de estoque"),
     )
     conn.commit()
     conn.close()
@@ -562,7 +655,7 @@ def entregar_epi(
 
     conn = conectar()
     epi = conn.execute(
-        "SELECT quantidade_atual, validade_dias FROM epis WHERE id = ? AND obra_id = ?",
+        "SELECT quantidade_atual, validade_dias, valor_unitario FROM epis WHERE id = ? AND obra_id = ?",
         (epi_id, obra_id),
     ).fetchone()
     if not epi:
@@ -574,6 +667,7 @@ def entregar_epi(
 
     dt_entrega = date.fromisoformat(data_entrega) if data_entrega else date.today()
     dt_validade = dt_entrega + timedelta(days=int(epi["validade_dias"]))
+    val_unit = float(epi["valor_unitario"] or 0.0)
 
     conn.execute(
         "UPDATE epis SET quantidade_atual = quantidade_atual - ? WHERE id = ?",
@@ -588,14 +682,15 @@ def entregar_epi(
     )
     conn.execute(
         """
-        INSERT INTO movimentacoes_epi (obra_id, epi_id, colaborador_id, tipo, quantidade, responsavel, observacao, data_movimentacao)
-        VALUES (?, ?, ?, 'SAIDA', ?, ?, ?, ?)
+        INSERT INTO movimentacoes_epi (obra_id, epi_id, colaborador_id, tipo, quantidade, valor_unitario, responsavel, observacao, data_movimentacao)
+        VALUES (?, ?, ?, 'SAIDA', ?, ?, ?, ?, ?)
         """,
         (
             obra_id,
             epi_id,
             colaborador_id,
             int(quantidade),
+            val_unit,
             responsavel,
             observacao.strip() or "Entrega ao colaborador",
             f"{dt_entrega.isoformat()} 12:00:00",
@@ -615,7 +710,8 @@ def listar_movimentacoes_epi(
     query = """
         SELECT me.id, me.data_movimentacao, o.nome AS obra_nome,
                e.codigo AS epi_codigo, e.nome AS epi_nome, e.ca,
-               me.tipo, me.quantidade,
+               me.tipo, me.quantidade, me.valor_unitario,
+               (me.quantidade * COALESCE(me.valor_unitario, 0)) AS valor_movimentado,
                COALESCE(c.nome, '-') AS colaborador_nome,
                me.responsavel, me.observacao
         FROM movimentacoes_epi me
@@ -652,6 +748,7 @@ def cadastrar_equipamento(
     nome: str,
     categoria: str,
     quantidade_total: int,
+    valor_unitario: float = 0.0,
 ) -> int:
     if not codigo.strip() or not nome.strip():
         raise ValueError("Código e Nome do equipamento são obrigatórios.")
@@ -660,10 +757,18 @@ def cadastrar_equipamento(
     conn = conectar()
     cur = conn.execute(
         """
-        INSERT INTO equipamentos (obra_id, codigo, nome, categoria, quantidade_total, quantidade_disponivel)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO equipamentos (obra_id, codigo, nome, categoria, quantidade_total, quantidade_disponivel, valor_unitario)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
         """,
-        (obra_id, codigo.strip().upper(), nome.strip(), categoria.strip(), int(quantidade_total), int(quantidade_total)),
+        (
+            obra_id,
+            codigo.strip().upper(),
+            nome.strip(),
+            categoria.strip(),
+            int(quantidade_total),
+            int(quantidade_total),
+            float(valor_unitario),
+        ),
     )
     eq_id = cur.lastrowid
     conn.commit()
@@ -671,13 +776,27 @@ def cadastrar_equipamento(
     return eq_id
 
 
+def atualizar_valor_equipamento(equipamento_id: int, valor_unitario: float) -> None:
+    if valor_unitario < 0:
+        raise ValueError("O valor unitário não pode ser negativo.")
+    conn = conectar()
+    conn.execute(
+        "UPDATE equipamentos SET valor_unitario = ? WHERE id = ?",
+        (float(valor_unitario), equipamento_id),
+    )
+    conn.commit()
+    conn.close()
+
+
 def listar_equipamentos(obra_id: Optional[int] = None) -> list[dict]:
     conn = conectar()
     if obra_id:
         rows = conn.execute(
             """
-            SELECT eq.*, o.nome AS obra_nome,
-                   (eq.quantidade_total - eq.quantidade_disponivel) AS quantidade_em_uso
+            SELECT eq.*, o.codigo AS obra_codigo, o.nome AS obra_nome,
+                   (eq.quantidade_total - eq.quantidade_disponivel) AS quantidade_em_uso,
+                   (eq.quantidade_total * COALESCE(eq.valor_unitario, 0)) AS valor_total,
+                   (eq.quantidade_disponivel * COALESCE(eq.valor_unitario, 0)) AS valor_disponivel
             FROM equipamentos eq
             JOIN obras o ON o.id = eq.obra_id
             WHERE eq.obra_id = ?
@@ -688,8 +807,10 @@ def listar_equipamentos(obra_id: Optional[int] = None) -> list[dict]:
     else:
         rows = conn.execute(
             """
-            SELECT eq.*, o.nome AS obra_nome,
-                   (eq.quantidade_total - eq.quantidade_disponivel) AS quantidade_em_uso
+            SELECT eq.*, o.codigo AS obra_codigo, o.nome AS obra_nome,
+                   (eq.quantidade_total - eq.quantidade_disponivel) AS quantidade_em_uso,
+                   (eq.quantidade_total * COALESCE(eq.valor_unitario, 0)) AS valor_total,
+                   (eq.quantidade_disponivel * COALESCE(eq.valor_unitario, 0)) AS valor_disponivel
             FROM equipamentos eq
             JOIN obras o ON o.id = eq.obra_id
             ORDER BY o.nome, eq.nome
