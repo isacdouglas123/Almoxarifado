@@ -1,6 +1,7 @@
-
 import base64
 from datetime import date, timedelta
+import re
+import time
 from io import BytesIO
 from pathlib import Path
 
@@ -11,22 +12,26 @@ from PIL import Image, ImageChops
 
 from regras import (
     ajustar_estoque_material,
+    alternar_status_empresa,
     atualizar_valor_equipamento,
     autenticar_usuario,
     cadastrar_colaborador,
     cadastrar_epi,
     cadastrar_equipamento,
     cadastrar_material,
+    criar_empresa,
     criar_obra,
     criar_usuario,
     devolver_equipamento,
     entrada_estoque_epi,
     entregar_epi,
     entregar_equipamento,
+    excluir_empresa,
     excluir_material,
     excluir_obra,
     excluir_usuario,
     listar_colaboradores,
+    listar_empresas,
     listar_epis,
     listar_equipamentos,
     listar_materiais,
@@ -40,12 +45,13 @@ from regras import (
     resumo_financeiro_completo,
     vincular_epi_funcao,
 )
+from email_utils import EmailNaoConfigurado, enviar_solicitacao_implantacao
 from seed import popular_dados_iniciais
 
 BASE_DIR = Path(__file__).resolve().parent
 
 st.set_page_config(
-    page_title="Vipetro | Gestão de Obras",
+    page_title="OBRACONTROL | Plataforma de Engenharia",
     layout="wide",
     initial_sidebar_state="expanded",
 )
@@ -104,7 +110,7 @@ def _obter_fundo_login_css(path: Path | None) -> str:
     svg = (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice">'
         '<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">'
-        '<stop offset="0%" stop-color="#0B1F3A"/><stop offset="100%" stop-color="#1E4E8C"/>'
+        '<stop offset="0%" stop-color="#071934"/><stop offset="100%" stop-color="#12408F"/>'
         '</linearGradient></defs><rect width="1600" height="900" fill="url(#bg)"/></svg>'
     )
     b64_svg = base64.b64encode(svg.encode("utf-8")).decode("utf-8")
@@ -142,254 +148,606 @@ def render_kpi_cards(cards: list[tuple]) -> None:
             )
 
 
-def tela_login():
+# ===================== LANDING PAGE + LOGIN =====================
+@st.dialog("Solicitar implantação")
+def dialog_solicitar_implantacao():
+    st.caption("Preencha os dados abaixo e nossa equipe entrará em contato para liberar o acesso da sua empresa.")
+    with st.form("form_solicitar_implantacao"):
+        empresa = st.text_input("Nome da empresa *")
+        cnpj = st.text_input("CNPJ *", placeholder="00.000.000/0000-00")
+        responsavel = st.text_input("Nome do responsável (Master) *")
+        c1, c2 = st.columns(2)
+        email = c1.text_input("E-mail para contato *")
+        telefone = c2.text_input("Telefone / WhatsApp *")
+        cidade = st.text_input("Cidade / UF", placeholder="Ex: Mossoró-RN")
+        c3, c4 = st.columns(2)
+        qtd_obras = c3.number_input("Quantidade de obras", min_value=1, value=1, step=1)
+        qtd_almox = c4.number_input("Quantidade de almoxarifes", min_value=1, value=1, step=1)
+        observacoes = st.text_area("Observações (opcional)", height=80)
+        enviar = st.form_submit_button("ENVIAR SOLICITAÇÃO", type="primary", use_container_width=True)
+
+    if not enviar:
+        return
+
+    ultimo = st.session_state.get("ultima_solicitacao_ts", 0)
+    if time.time() - ultimo < 60:
+        st.warning("Aguarde um minuto antes de enviar uma nova solicitação.")
+        return
+
+    erros = []
+    if not empresa.strip():
+        erros.append("Informe o nome da empresa.")
+    if len(re.sub(r"\D", "", cnpj)) != 14:
+        erros.append("CNPJ inválido (deve ter 14 dígitos).")
+    if not responsavel.strip():
+        erros.append("Informe o nome do responsável.")
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email.strip()):
+        erros.append("E-mail inválido.")
+    if len(re.sub(r"\D", "", telefone)) < 10:
+        erros.append("Informe um telefone/WhatsApp com DDD.")
+    if erros:
+        for e in erros:
+            st.error(e)
+        return
+
+    try:
+        enviar_solicitacao_implantacao(
+            {
+                "empresa": empresa,
+                "cnpj": cnpj,
+                "responsavel": responsavel,
+                "email": email,
+                "telefone": telefone,
+                "cidade": cidade or "-",
+                "qtd_obras": int(qtd_obras),
+                "qtd_almoxarifes": int(qtd_almox),
+                "observacoes": observacoes,
+            }
+        )
+        st.session_state["ultima_solicitacao_ts"] = time.time()
+        st.success("Solicitação enviada com sucesso! Entraremos em contato em breve.")
+    except EmailNaoConfigurado:
+        st.error("O envio automático ainda não está configurado. Escreva para suportealm2@gmail.com.")
+    except Exception:
+        st.error("Não foi possível enviar agora. Tente novamente ou escreva para suportealm2@gmail.com.")
+
+
+def tela_landing_e_login():
     fundo_css = _obter_fundo_login_css(FUNDO_PATH)
-    logo_top_html = (
-        f'<img src="data:image/png;base64,{LOGO_B64}" alt="VIPETRO" style="height:50px;width:auto;display:block;">'
-        if LOGO_B64
-        else '<span style="font-weight:900;font-size:1.55rem;color:#0B1F3A;letter-spacing:1px;">VIPETRO</span>'
-    )
-    logo_card_html = (
-        f'<div style="text-align:center;margin-bottom:0.8rem;"><img src="data:image/png;base64,{LOGO_B64}" alt="VIPETRO" style="height:64px;width:auto;"></div>'
-        if LOGO_B64
-        else ""
+    marca_html = (
+        '<div style="line-height:1.1;">'
+        '<div style="font-weight:900;font-size:1.75rem;letter-spacing:2.5px;">'
+        '<span style="color:#0B1F3A;">OBRA</span><span style="color:#1649B8;">CONTROL</span>'
+        '</div>'
+        '<div style="font-size:0.68rem;font-weight:700;letter-spacing:3.2px;color:#64748B;margin-top:5px;">'
+        'ERP E ALMOXARIFADO'
+        '</div>'
+        '</div>'
     )
 
     st.markdown(
         f"""
         <style>
+        html {{ scroll-behavior: smooth; }}
         .stAppDeployButton, #MainMenu, footer {{ display: none !important; }}
         header[data-testid="stHeader"] {{ background: transparent !important; }}
+        section[data-testid="stSidebar"] {{ display: none !important; }}
         .stApp {{
-            background-image: linear-gradient(95deg, rgba(8, 20, 38, 0.84) 0%,
-                rgba(13, 33, 63, 0.68) 52%, rgba(8, 20, 38, 0.78) 100%), {fundo_css};
-            background-size: cover;
-            background-position: center;
+            background-color: #F8FAFC;
         }}
         .block-container {{ padding: 0 !important; max-width: 100% !important; }}
-        .vipetro-topbar {{
+        html, body, .stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"] {{
+            overflow-x: hidden !important;
+        }}
+
+        .lp-navbar {{
             width: 100%;
             background-color: #FFFFFF;
-            padding: 0.85rem 3.5rem;
+            padding: 1rem 4.5rem;
             display: flex;
             justify-content: space-between;
             align-items: center;
-            border-bottom: 3px solid #1649B8;
-            box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16);
-            margin-bottom: 4.2rem;
+            border-bottom: 1px solid #E2E8F0;
+            box-sizing: border-box;
+            flex-wrap: wrap;
+            gap: 1rem;
         }}
-        .vipetro-topbar-badge {{
+        .lp-nav-right {{
+            display: flex;
+            gap: 2rem;
+            align-items: center;
+            flex-wrap: wrap;
+        }}
+        .lp-nav-links {{
+            display: flex;
+            gap: 1.8rem;
+            align-items: center;
+        }}
+        .lp-nav-links a {{
+            color: #334155;
+            text-decoration: none;
+            font-weight: 600;
+            font-size: 0.93rem;
+        }}
+        .lp-nav-links a:hover {{
+            color: #1649B8;
+        }}
+        .lp-nav-badge {{
             background-color: #0B1F3A;
             color: #FFFFFF;
-            padding: 0.55rem 1.25rem;
-            font-size: 0.78rem;
-            font-weight: 700;
-            letter-spacing: 1px;
-            border-radius: 4px;
+            padding: 0.6rem 1.15rem;
+            font-size: 0.75rem;
+            font-weight: 800;
+            letter-spacing: 0.8px;
+            border-radius: 6px;
         }}
-        .hero-left {{
-            padding-top: 2.2rem;
-            padding-right: 1rem;
+
+        .st-key-hero_bg {{
+            background-image: linear-gradient(120deg, rgba(7, 25, 52, 0.96) 0%,
+                rgba(12, 43, 91, 0.92) 55%, rgba(18, 64, 143, 0.88) 100%), {fundo_css};
+            background-size: cover;
+            background-position: center;
+            padding: 5.5rem 4.5rem 7rem 4.5rem !important;
+            min-height: 100vh;
+            justify-content: center;
+            margin-bottom: 0;
         }}
+        .st-key-hero_bg [data-testid="stHeaderActionElements"] {{ display: none !important; }}
         .hero-tag {{
             display: inline-block;
-            background-color: rgba(22, 73, 184, 0.88);
-            color: #FFFFFF;
-            font-size: 0.75rem;
-            font-weight: 700;
-            letter-spacing: 1.2px;
-            padding: 0.35rem 0.85rem;
-            border-radius: 4px;
-            margin-bottom: 1rem;
+            background-color: #E0F2FE;
+            color: #0369A1;
+            font-size: 0.74rem;
+            font-weight: 800;
+            letter-spacing: 1px;
+            padding: 0.4rem 0.95rem;
+            border-radius: 6px;
+            margin-bottom: 1.3rem;
         }}
-        .hero-left h1 {{
-            color: #FFFFFF;
-            font-size: 2.85rem;
+        .hero-title {{
+            color: #FFFFFF !important;
+            font-size: 2.8rem;
             font-weight: 800;
             line-height: 1.15;
-            margin: 0 0 1rem 0;
-            text-shadow: 0 3px 14px rgba(0, 0, 0, 0.45);
+            margin: 0 0 1.1rem 0;
         }}
-        .hero-left p {{
-            color: #E2E8F0;
-            font-size: 1.1rem;
-            line-height: 1.5;
-            margin: 0;
-            max-width: 540px;
-            text-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+        .hero-desc {{
+            color: #CBD5E1 !important;
+            font-size: 1.05rem;
+            line-height: 1.6;
+            margin: 0 0 1.8rem 0;
+            max-width: 590px;
         }}
+        .hero-pills {{
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 0.8rem;
+            max-width: 560px;
+        }}
+        .hero-pill {{
+            background: rgba(255, 255, 255, 0.08);
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            color: #FFFFFF !important;
+            padding: 0.7rem 0.95rem;
+            border-radius: 7px;
+            font-size: 0.88rem;
+            font-weight: 600;
+        }}
+
         div[data-testid="stForm"] {{
             background-color: #FFFFFF !important;
             border: none !important;
             border-top: 5px solid #1649B8 !important;
-            border-radius: 10px !important;
-            padding: 2.2rem 2.1rem 2rem 2.1rem !important;
-            box-shadow: 0 20px 45px rgba(0, 0, 0, 0.38) !important;
-            max-width: 440px !important;
+            border-radius: 12px !important;
+            padding: 2rem 2rem 1.8rem 2rem !important;
+            box-shadow: 0 22px 48px rgba(0, 0, 0, 0.35) !important;
+            max-width: 430px !important;
             margin: 0 auto !important;
         }}
         .card-login-titulo {{
             color: #0F172A;
-            font-size: 1.35rem;
-            font-weight: 700;
+            font-size: 1.4rem;
+            font-weight: 800;
             text-align: center;
             margin: 0 0 0.25rem 0;
         }}
         .card-login-sub {{
             color: #64748B;
-            font-size: 0.88rem;
+            font-size: 0.86rem;
             text-align: center;
-            margin: 0 0 1.3rem 0;
+            margin: 0 0 1.2rem 0;
         }}
         div[data-testid="stForm"] input {{
-            border-radius: 6px !important;
-            background-color: #F8FAFC !important;
+            border-radius: 7px !important;
+            background-color: #F1F5F9 !important;
+            border: 1px solid #CBD5E1 !important;
             color: #0F172A !important;
+        }}
+        div[data-testid="stForm"] [data-testid="stTextInput"] button {{
+            background: transparent !important;
+            border: none !important;
+            color: #64748B !important;
+            box-shadow: none !important;
         }}
         div[data-testid="stForm"] button[kind="primaryFormSubmit"] {{
             background-color: #1649B8 !important;
             border-color: #1649B8 !important;
-            border-radius: 6px !important;
-            font-weight: 700 !important;
+            color: #FFFFFF !important;
+            border-radius: 7px !important;
+            font-weight: 800 !important;
             letter-spacing: 0.6px !important;
-            padding: 0.65rem 1rem !important;
-            margin-top: 0.6rem !important;
+            padding: 0.7rem 1rem !important;
+            margin-top: 0.5rem !important;
+        }}
+
+        .lp-section {{
+            padding: 4rem 4rem 2.2rem 4rem;
+        }}
+        .lp-section-header {{
+            text-align: center;
+            max-width: 720px;
+            margin: 0 auto 2rem auto;
+        }}
+        .lp-section-tag {{
+            color: #1649B8;
+            font-weight: 800;
+            font-size: 0.8rem;
+            letter-spacing: 1.2px;
+            text-transform: uppercase;
+        }}
+        .lp-section-title {{
+            color: #0B1F3A;
+            font-size: 2rem;
+            font-weight: 800;
+            margin: 0.3rem 0 0.6rem 0;
+        }}
+        .lp-section-sub {{
+            color: #475569;
+            font-size: 1rem;
+        }}
+        .feature-card {{
+            background: #FFFFFF;
+            border: 1px solid #E2E8F0;
+            border-top: 4px solid #1649B8;
+            border-radius: 10px;
+            padding: 1.6rem;
+            height: 100%;
+            box-shadow: 0 6px 18px rgba(15, 23, 42, 0.04);
+            scroll-margin-top: 24px;
+        }}
+        .feature-icon {{
+            display: inline-block;
+            background: #EFF6FF;
+            color: #1649B8;
+            font-weight: 800;
+            font-size: 0.82rem;
+            padding: 0.35rem 0.7rem;
+            border-radius: 6px;
+            margin-bottom: 0.9rem;
+        }}
+        .feature-card h3 {{
+            color: #0F172A;
+            font-size: 1.15rem;
+            font-weight: 700;
+            margin: 0 0 0.6rem 0;
+        }}
+        .feature-card p {{
+            color: #475569;
+            font-size: 0.92rem;
+            line-height: 1.55;
+            margin: 0;
+        }}
+        .lp-cta-banner {{
+            background: linear-gradient(90deg, #071934 0%, #1649B8 100%);
+            border-radius: 12px;
+            padding: 2.3rem 3rem;
+            color: #FFFFFF;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 1.5rem;
+            flex-wrap: wrap;
+            margin: 2.2rem 4rem 2.5rem 4rem;
+        }}
+        .st-key-cta_banner {{
+            background: linear-gradient(90deg, #071934 0%, #1649B8 100%);
+            border-radius: 12px;
+            padding: 2rem 3rem !important;
+            margin: 2.2rem 4rem 2.5rem 4rem;
+            align-items: center;
+        }}
+        .st-key-cta_banner h3, .st-key-cta_banner p {{ color: #FFFFFF !important; margin: 0 0 0.4rem 0; }}
+        .st-key-cta_banner p {{ color: #DBEAFE !important; font-size: 0.95rem; }}
+        .st-key-cta_banner button {{
+            background: #FFFFFF !important;
+            color: #0B1F3A !important;
+            border: none !important;
+            border-radius: 8px !important;
+            font-weight: 800 !important;
+            padding: 0.85rem 1.4rem !important;
+            width: 100%;
+        }}
+        .st-key-cta_banner button:hover,
+        .st-key-cta_banner button:focus,
+        .st-key-cta_banner button:active {{
+            background: #E0F2FE !important;
+            color: #0B1F3A !important;
+            border: none !important;
+            box-shadow: none !important;
+        }}
+        .st-key-cta_banner button p,
+        .st-key-cta_banner button span,
+        .st-key-cta_banner button div {{
+            color: #0B1F3A !important;
+            font-weight: 800 !important;
+            letter-spacing: 0.6px;
+        }}
+        div[role="dialog"] div[data-testid="stForm"] {{
+            max-width: 100% !important;
+            border: none !important;
+            box-shadow: none !important;
+            padding: 0 !important;
+            margin: 0 !important;
+        }}
+
+        .lp-footer {{
+            background: #071934;
+            color: #94A3B8;
+            text-align: center;
+            padding: 1.4rem;
+            font-size: 0.85rem;
         }}
         </style>
-        <div class="vipetro-topbar">
-            <div>{logo_top_html}</div>
-            <div class="vipetro-topbar-badge">PORTAL CORPORATIVO</div>
+
+        <div class="lp-navbar">
+            <div>{marca_html}</div>
+            <div class="lp-nav-right">
+                <div class="lp-nav-links">
+                    <a href="#almoxarifado">Almoxarifado</a>
+                    <a href="#epis">Controle de EPIs</a>
+                    <a href="#ferramentas">Ferramentas</a>
+                    <a href="#custos-patrimonio">Financeiro por Obra</a>
+                </div>
+                <span class="lp-nav-badge">PLATAFORMA DE ENGENHARIA</span>
+            </div>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    _, col_esq, col_dir, _ = st.columns([0.14, 1.35, 0.95, 0.22], gap="large")
-    with col_esq:
+    with st.container(key="hero_bg"):
+        col_esq, col_dir = st.columns([1.35, 0.95], gap="large")
+        with col_esq:
+            st.markdown(
+                """
+                <div style="padding-top: 0.5rem;">
+                    <div class="hero-tag">SOFTWARE DE GESTÃO PARA ENGENHARIA E CONSTRUÇÃO</div>
+                    <h1 class="hero-title">Controle total das suas obras, almoxarifado e custos em um só lugar.</h1>
+                    <p class="hero-desc">
+                        Elimine planilhas descentralizadas e perdas de materiais. Gerencie múltiplos canteiros de obras em tempo real,
+                        rastreie entregas de EPIs com validade de CA, controle cautelas de ferramentas e acompanhe o patrimônio por unidade.
+                    </p>
+                    <div class="hero-pills">
+                        <span class="hero-pill">✓ Multi-Obras e Multi-Empresas</span>
+                        <span class="hero-pill">✓ Alerta de Estoque Mínimo e CA</span>
+                        <span class="hero-pill">✓ Relatórios CSV Instantâneos</span>
+                        <span class="hero-pill">✓ Controle de Acesso por Perfil</span>
+                    </div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+        with col_dir:
+            with st.form("form_login"):
+                st.markdown(
+                    """
+                    <div class="card-login-titulo">Acessar Plataforma</div>
+                    <div class="card-login-sub">Entre com seu usuário corporativo ou de obra</div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+                usuario = st.text_input("Usuário", placeholder="Ex: master ou obra1")
+                senha = st.text_input("Senha", type="password", placeholder="Digite sua senha")
+                entrar = st.form_submit_button("ENTRAR NO SISTEMA", type="primary", use_container_width=True)
+                if entrar:
+                    try:
+                        user = autenticar_usuario(usuario, senha)
+                        if user:
+                            st.session_state["usuario_logado"] = user
+                            st.rerun()
+                        else:
+                            st.error("Usuário ou senha inválidos.")
+                    except Exception as e:
+                        st.error(str(e))
+
+    st.markdown(
+        """
+        <div class="lp-section">
+            <div class="lp-section-header">
+                <div class="lp-section-tag">MÓDULOS INTEGRADOS</div>
+                <h2 class="lp-section-title">Tudo o que o canteiro de obras precisa para operar sem desperdício</h2>
+                <p class="lp-section-sub">
+                    Desenvolvido na prática da engenharia para conectar o almoxarife na ponta ao gestor no escritório.
+                </p>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    _, c1, c2, c3, c4, _ = st.columns([0.12, 1, 1, 1, 1, 0.12], gap="medium")
+    with c1:
         st.markdown(
             """
-            <div class="hero-left">
-                <div class="hero-tag">VIPETRO CONSTRUÇÕES E MONTAGENS</div>
-                <h1>SISTEMA DE GESTÃO<br>DE OBRAS VIPETRO</h1>
-                <p>Controle integrado de materiais, custos de estoque, EPIs, equipamentos e efetivo operacional por unidade.</p>
+            <div id="almoxarifado" class="feature-card">
+                <div class="feature-icon">01 • ALMOXARIFADO</div>
+                <h3>Materiais e Estoque</h3>
+                <p>Entradas com atualização de custo unitário, baixas por frente de serviço, ajuste de inventário auditado e alertas automáticos de estoque mínimo.</p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+    with c2:
+        st.markdown(
+            """
+            <div id="epis" class="feature-card">
+                <div class="feature-icon">02 • SEGURANÇA</div>
+                <h3>Controle de EPIs e CA</h3>
+                <p>Vínculo de EPI obrigatório por função, controle de validade em dias, alerta de vencimento e histórico completo de entregas por matrícula.</p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+    with c3:
+        st.markdown(
+            """
+            <div id="ferramentas" class="feature-card">
+                <div class="feature-icon">03 • PATRIMÔNIO</div>
+                <h3>Equipamentos e Ferramentas</h3>
+                <p>Gestão de cautelas (empréstimo e devolução), rastreamento de quem está com cada ferramenta em tempo real e cálculo do valor patrimonial.</p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+    with c4:
+        st.markdown(
+            """
+            <div id="custos-patrimonio" class="feature-card">
+                <div class="feature-icon">04 • GESTÃO</div>
+                <h3>Custos e Patrimônio</h3>
+                <p>Visão consolidada do saldo atual em mãos vs. acumulado de entradas, curva de peso percentual dos itens mais caros e exportação em CSV.</p>
             </div>
             """,
             unsafe_allow_html=True,
         )
 
-    with col_dir:
-        with st.form("form_login"):
+    with st.container(key="cta_banner"):
+        col_txt, col_btn = st.columns([3, 1], vertical_alignment="center")
+        with col_txt:
             st.markdown(
-                f"""
-                {logo_card_html}
-                <div class="card-login-titulo">Acesso ao Sistema</div>
-                <div class="card-login-sub">Insira suas credenciais corporativas</div>
+                """
+                <h3>Quer implantar este sistema na sua empresa de engenharia?</h3>
+                <p>Tenha controle isolado de todas as suas obras com logins dedicados para cada almoxarife e visão gerencial unificada.</p>
                 """,
                 unsafe_allow_html=True,
             )
-            usuario = st.text_input("Usuário", placeholder="Digite seu login")
-            senha = st.text_input("Senha", type="password", placeholder="Digite sua senha")
-            entrar = st.form_submit_button("ENTRAR NO SISTEMA", type="primary", use_container_width=True)
-            if entrar:
-                user = autenticar_usuario(usuario, senha)
-                if user:
-                    st.session_state["usuario_logado"] = user
-                    st.rerun()
-                else:
-                    st.error("Usuário ou senha inválidos.")
+        with col_btn:
+            if st.button("SOLICITAR IMPLANTAÇÃO", key="btn_solicitar_implantacao"):
+                dialog_solicitar_implantacao()
+
+    st.markdown(
+        """
+        <div class="lp-footer">
+            OBRACONTROL • Plataforma de Engenharia • Suporte e Implantação: suportealm2@gmail.com
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
 
 if "usuario_logado" not in st.session_state:
-    tela_login()
+    tela_landing_e_login()
     st.stop()
 
 user = st.session_state["usuario_logado"]
 
-# ===================== ESTILO PRINCIPAL =====================
+# ===================== ESTILO PRINCIPAL INTERNO =====================
 st.markdown(
     """
     <style>
     .stAppDeployButton, #MainMenu, footer { display: none !important; }
     .stApp { background-color: #F4F7FB; }
 
+    /* BARRA LATERAL AZUL ESCURO (#06173A) */
     section[data-testid="stSidebar"] {
-        background: linear-gradient(180deg, #0B1F3A 0%, #102A4C 100%);
-        border-right: 1px solid #1E3A5F;
+        background-color: #06173A !important;
+        border-right: 1px solid #14305C !important;
     }
     section[data-testid="stSidebar"] > div:first-child {
-        padding-top: 1.1rem !important;
+        padding-top: 0 !important;
+    }
+    section[data-testid="stSidebar"] [data-testid="stSidebarHeader"] {
+        position: absolute !important;
+        top: 0;
+        right: 0;
+        width: auto !important;
+        height: auto !important;
+        min-height: 0 !important;
+        padding: 0.5rem 0.75rem !important;
+        z-index: 5;
+    }
+    section[data-testid="stSidebar"] [data-testid="stSidebarUserContent"] {
+        padding-top: 0 !important;
     }
     section[data-testid="stSidebar"] .stMarkdown p,
     section[data-testid="stSidebar"] .stMarkdown span,
     section[data-testid="stSidebar"] label[data-testid="stWidgetLabel"] p {
-        color: #E2E8F0 !important;
+        color: #CBD5E1 !important;
     }
 
-    .sidebar-logo-box {
-        background-color: #FFFFFF;
-        padding: 12px 14px;
-        border-radius: 8px;
+    .sb-brand-header {
         text-align: center;
-        margin-bottom: 14px;
-        box-shadow: 0 3px 10px rgba(0, 0, 0, 0.22);
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        align-items: center;
+        width: 100%;
+        min-height: 130px;
+        padding: 0 0.2rem;
+        border-bottom: 1px solid #14305C;
+        margin-bottom: 1rem;
     }
-
-    .sidebar-user-card {
-        background: rgba(255, 255, 255, 0.07);
-        border: 1px solid rgba(255, 255, 255, 0.14);
-        border-radius: 8px;
-        padding: 12px 14px;
-        margin-bottom: 12px;
+    .sb-brand-name {
+        color: #FFFFFF !important;
+        font-size: 1.85rem;
+        font-weight: 900;
+        letter-spacing: 2.2px;
+        line-height: 1.1;
     }
-    .sidebar-user-name {
-        color: #FFFFFF;
-        font-weight: 700;
-        font-size: 0.95rem;
-        margin-bottom: 4px;
-    }
-    .sidebar-user-role {
-        display: inline-block;
-        background-color: #1649B8;
-        color: #FFFFFF;
+    .sb-brand-desc {
+        color: #38BDF8 !important;
         font-size: 0.72rem;
         font-weight: 700;
-        letter-spacing: 0.8px;
-        padding: 2px 8px;
-        border-radius: 4px;
+        letter-spacing: 2.2px;
+        margin-top: 8px;
     }
 
     section[data-testid="stSidebar"] div[data-baseweb="select"] > div {
-        background-color: #FFFFFF !important;
+        background-color: #0C2552 !important;
         border-radius: 6px !important;
-        border: none !important;
+        border: 1px solid #214070 !important;
     }
     section[data-testid="stSidebar"] div[data-baseweb="select"] span,
     section[data-testid="stSidebar"] div[data-baseweb="select"] div {
-        color: #0F172A !important;
+        color: #F8FAFC !important;
         font-weight: 600 !important;
     }
 
     section[data-testid="stSidebar"] div[role="radiogroup"] {
-        gap: 4px;
+        gap: 3px;
+    }
+    section[data-testid="stSidebar"] div[role="radiogroup"] label > div:first-child {
+        display: none !important;
     }
     section[data-testid="stSidebar"] div[role="radiogroup"] label {
         background-color: transparent;
         padding: 9px 12px;
-        border-radius: 6px;
+        border-radius: 7px;
         border-left: 3px solid transparent;
         transition: background-color 0.15s ease;
     }
     section[data-testid="stSidebar"] div[role="radiogroup"] label:hover {
-        background-color: rgba(255, 255, 255, 0.08);
+        background-color: rgba(255, 255, 255, 0.06);
     }
     section[data-testid="stSidebar"] div[role="radiogroup"] label[data-checked="true"],
     section[data-testid="stSidebar"] div[role="radiogroup"] label:has(input:checked) {
-        background-color: rgba(22, 73, 184, 0.45);
+        background-color: rgba(22, 73, 184, 0.60);
         border-left: 3px solid #38BDF8;
     }
     section[data-testid="stSidebar"] div[role="radiogroup"] label p {
-        color: #F8FAFC !important;
-        font-size: 0.95rem !important;
+        color: #CBD5E1 !important;
+        font-size: 0.93rem !important;
         font-weight: 500 !important;
     }
     section[data-testid="stSidebar"] div[role="radiogroup"] label:has(input:checked) p {
@@ -397,10 +755,22 @@ st.markdown(
         font-weight: 700 !important;
     }
 
-    section[data-testid="stSidebar"] .stButton > button {
-        background-color: rgba(255, 255, 255, 0.10) !important;
+    .sb-client-footer {
+        border-top: 1px solid #14305C;
+        padding-top: 10px;
+        margin-top: 12px;
+        margin-bottom: 10px;
+        font-size: 0.8rem;
+        color: #94A3B8 !important;
+    }
+    .sb-client-footer strong {
         color: #FFFFFF !important;
-        border: 1px solid rgba(255, 255, 255, 0.25) !important;
+    }
+
+    section[data-testid="stSidebar"] .stButton > button {
+        background-color: rgba(255, 255, 255, 0.07) !important;
+        color: #E2E8F0 !important;
+        border: 1px solid rgba(255, 255, 255, 0.16) !important;
         border-radius: 6px !important;
         font-weight: 600 !important;
     }
@@ -484,64 +854,110 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# ===================== SIDEBAR =====================
-with st.sidebar:
-    if LOGO_B64:
+# ===================== SIDEBAR: SUPER ADMIN (DESENVOLVEDOR) =====================
+if user["perfil"] == "super_admin":
+    with st.sidebar:
         st.markdown(
-            f'<div class="sidebar-logo-box"><img src="data:image/png;base64,{LOGO_B64}" style="max-height:56px;width:auto;"></div>',
-            unsafe_allow_html=True,
-        )
-    else:
-        st.markdown(
-            '<div class="sidebar-logo-box"><span style="font-weight:900;font-size:1.3rem;color:#0B1F3A;">VIPETRO</span></div>',
-            unsafe_allow_html=True,
-        )
-
-    st.markdown(
-        f"""
-        <div class="sidebar-user-card">
-            <div class="sidebar-user-name">{user['nome']}</div>
-            <span class="sidebar-user-role">PERFIL {user['perfil'].upper()}</span>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-    obras = listar_obras()
-    if user["perfil"] == "master":
-        opcoes_obra = {"Todas as Obras (Geral)": None}
-        for o in obras:
-            opcoes_obra[f"{o['codigo']} - {o['nome']}"] = o["id"]
-        obra_label = st.selectbox("Unidade / Obra", list(opcoes_obra.keys()))
-        obra_filtro_id = opcoes_obra[obra_label]
-        subtitulo_unidade = obra_label
-    else:
-        obra_filtro_id = user["obra_id"]
-        subtitulo_unidade = user["obra_nome"]
-        st.markdown(
-            f"<div style='font-size:0.85rem;color:#CBD5E1;margin-bottom:8px;'>Unidade: <strong style='color:#FFFFFF;'>{user['obra_nome']}</strong></div>",
+            """
+            <div class="sb-brand-header">
+                <div class="sb-brand-name">OBRACONTROL</div>
+                <div class="sb-brand-desc">PLATAFORMA DE ENGENHARIA</div>
+            </div>
+            """,
             unsafe_allow_html=True,
         )
 
-    st.markdown("<hr style='border-color:rgba(255,255,255,0.14);margin:10px 0;'>", unsafe_allow_html=True)
+        empresas_todas = listar_empresas()
+        opcoes_emp = {"Visão Global (Todas as Empresas)": None}
+        for emp in empresas_todas:
+            opcoes_emp[f"{emp['nome']} ({'ATIVA' if emp['ativa'] else 'BLOQUEADA'})"] = emp["id"]
 
-    paginas = [
-        "Dashboard Gerencial",
-        "Materiais e Estoque",
-        "Financeiro",
-        "Controle de EPIs",
-        "Equipamentos e Ferramentas",
-        "Colaboradores",
-    ]
-    if user["perfil"] == "master":
-        paginas.append("Obras e Acessos")
+        emp_sel_label = st.selectbox("Inspecionar Empresa", list(opcoes_emp.keys()))
+        empresa_ativa_id = opcoes_emp[emp_sel_label]
 
-    pagina = st.radio("Menu Principal", paginas, label_visibility="collapsed")
+        st.markdown("<hr style='border-color:#14305C;margin:10px 0;'>", unsafe_allow_html=True)
 
-    st.markdown("<hr style='border-color:rgba(255,255,255,0.14);margin:14px 0;'>", unsafe_allow_html=True)
-    if st.button("Sair do Sistema", use_container_width=True):
-        del st.session_state["usuario_logado"]
-        st.rerun()
+        paginas_dev = [
+            "Painel SaaS (Empresas)",
+            "Dashboard Gerencial",
+            "Materiais e Estoque",
+            "Custos e Patrimônio",
+            "Controle de EPIs",
+            "Equipamentos e Ferramentas",
+            "Colaboradores",
+            "Obras e Acessos",
+        ]
+        pagina = st.radio("Menu Desenvolvedor", paginas_dev, label_visibility="collapsed")
+
+        st.markdown(
+            f"""
+            <div class="sb-client-footer">
+                Cliente: <strong>{emp_sel_label}</strong> • Super Admin
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        if st.button("Sair do Sistema", use_container_width=True):
+            del st.session_state["usuario_logado"]
+            st.rerun()
+
+    obras = listar_obras(empresa_ativa_id)
+    obra_filtro_id = None
+    subtitulo_unidade = emp_sel_label
+else:
+    # ===================== SIDEBAR EMPRESA CLIENTE (MASTER / OBRA) =====================
+    empresa_ativa_id = user["empresa_id"]
+    nome_cliente = user.get("empresa_nome") or "Empresa Cliente"
+    with st.sidebar:
+        st.markdown(
+            """
+            <div class="sb-brand-header">
+                <div class="sb-brand-name">OBRACONTROL</div>
+                <div class="sb-brand-desc">PLATAFORMA DE ENGENHARIA</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        obras = listar_obras(empresa_ativa_id)
+        if user["perfil"] == "master":
+            opcoes_obra = {"Todas as Obras (Geral)": None}
+            for o in obras:
+                opcoes_obra[f"{o['codigo']} - {o['nome']}"] = o["id"]
+            obra_label = st.selectbox("Unidade / Obra", list(opcoes_obra.keys()))
+            obra_filtro_id = opcoes_obra[obra_label]
+            subtitulo_unidade = obra_label
+        else:
+            obra_filtro_id = user["obra_id"]
+            subtitulo_unidade = user["obra_nome"]
+
+        st.markdown("<hr style='border-color:#14305C;margin:10px 0;'>", unsafe_allow_html=True)
+
+        paginas = [
+            "Dashboard Gerencial",
+            "Materiais e Estoque",
+            "Custos e Patrimônio",
+            "Controle de EPIs",
+            "Equipamentos e Ferramentas",
+            "Colaboradores",
+        ]
+        if user["perfil"] == "master":
+            paginas.append("Obras e Acessos")
+
+        pagina = st.radio("Menu Principal", paginas, label_visibility="collapsed")
+
+        perfil_rodape = "Master" if user["perfil"] == "master" else (user.get("obra_nome") or "Obra")
+        st.markdown(
+            f"""
+            <div class="sb-client-footer">
+                Cliente: <strong>{nome_cliente}</strong> • {perfil_rodape}
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        if st.button("Sair do Sistema", use_container_width=True):
+            del st.session_state["usuario_logado"]
+            st.rerun()
 
 
 def selecionar_obra_acao(chave: str) -> int | None:
@@ -561,18 +977,98 @@ st.markdown(
     f"""
     <div class="vipetro-header">
         <h1>{pagina}</h1>
-        <p>Unidade: {subtitulo_unidade} • Operador: {user['nome']}</p>
+        <p>Escopo: {subtitulo_unidade} • Operador: {user['nome']}</p>
     </div>
     """,
     unsafe_allow_html=True,
 )
 
 
+# ===================== 0. PAINEL SAAS (SUPER ADMIN) =====================
+if pagina == "Painel SaaS (Empresas)" and user["perfil"] == "super_admin":
+    empresas = listar_empresas()
+    todas_obras = listar_obras()
+    todos_users = listar_usuarios()
+
+    render_kpi_cards([
+        ("Empresas Cadastradas", str(len(empresas)), "Clientes ativos e inativos", True),
+        ("Obras Ativas na Plataforma", str(len(todas_obras)), "Total em todas as empresas", False),
+        ("Usuários Totais", str(len(todos_users)), "Masters, Obras e Devs", False),
+    ])
+
+    dev_tab1, dev_tab2, dev_tab3 = st.tabs([
+        "Empresas Clientes",
+        "Nova Empresa + Master",
+        "Status / Bloqueio de Acesso",
+    ])
+
+    with dev_tab1:
+        if empresas:
+            df_emp = pd.DataFrame(empresas)[["id", "nome", "cnpj", "plano", "ativa", "total_obras", "total_usuarios", "criado_em"]]
+            df_emp["ativa"] = df_emp["ativa"].map({1: "ATIVA", 0: "BLOQUEADA"})
+            df_emp.columns = ["ID", "Empresa", "CNPJ", "Plano", "Status", "Obras", "Usuários", "Criado em"]
+            st.dataframe(df_emp, use_container_width=True, hide_index=True)
+        else:
+            st.info("Nenhuma empresa cadastrada.")
+
+    with dev_tab2:
+        st.subheader("Cadastrar Nova Empresa Cliente")
+        with st.form("form_nova_empresa_saas"):
+            c1, c2, c3 = st.columns([2, 1, 1])
+            nome_emp = c1.text_input("Nome da Empresa", placeholder="Ex: Construtora Alfa Ltda")
+            cnpj_emp = c2.text_input("CNPJ", placeholder="00.000.000/0001-00")
+            plano_emp = c3.selectbox("Plano", ["STARTER", "PROFISSIONAL", "ENTERPRISE"])
+
+            st.markdown("**Acesso Inicial do Gestor Master da Empresa**")
+            u1, u2, u3 = st.columns(3)
+            nome_m = u1.text_input("Nome do Gestor Master", placeholder="Ex: João Diretor")
+            login_m = u2.text_input("Login Master", placeholder="Ex: alfa_master")
+            senha_m = u3.text_input("Senha Inicial", type="password", value="123456")
+
+            if st.form_submit_button("Criar Empresa e Login Master", type="primary"):
+                try:
+                    nova_emp_id = criar_empresa(nome_emp, cnpj_emp, plano_emp)
+                    if nome_m.strip() and login_m.strip() and senha_m.strip():
+                        criar_usuario(nome_m, login_m, senha_m, "master", empresa_id=nova_emp_id)
+                    st.success(f"Empresa '{nome_emp}' criada com sucesso!")
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Erro: {e}")
+
+    with dev_tab3:
+        col_st1, col_st2 = st.columns(2)
+        with col_st1:
+            st.subheader("Ativar / Bloquear Empresa")
+            if empresas:
+                op_st = {f"{e['nome']} ({'ATIVA' if e['ativa'] else 'BLOQUEADA'})": e for e in empresas}
+                sel_st = st.selectbox("Selecione a empresa", list(op_st.keys()))
+                emp_obj = op_st[sel_st]
+                novo_status = st.radio("Definir Status", ["ATIVA", "BLOQUEADA"], index=0 if emp_obj["ativa"] else 1, horizontal=True)
+                if st.button("Salvar Status da Empresa", type="primary"):
+                    alternar_status_empresa(emp_obj["id"], novo_status == "ATIVA")
+                    st.success("Status atualizado!")
+                    st.rerun()
+
+        with col_st2:
+            st.subheader("Excluir Empresa Permanentemente")
+            if empresas:
+                op_del_e = {f"{e['id']} - {e['nome']}": e["id"] for e in empresas}
+                sel_del_e = st.selectbox("Empresa para excluir", list(op_del_e.keys()))
+                conf_del_e = st.checkbox("Confirmo excluir esta empresa, suas obras, estoques e usuários.")
+                if st.button("Excluir Empresa", disabled=not conf_del_e):
+                    try:
+                        excluir_empresa(op_del_e[sel_del_e])
+                        st.success("Empresa removida!")
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Erro: {e}")
+
+
 # ===================== 1. DASHBOARD GERENCIAL =====================
-if pagina == "Dashboard Gerencial":
-    alertas = obter_alertas(obra_filtro_id)
-    fin = resumo_financeiro_completo(obra_filtro_id)
-    eqps = listar_movimentacoes_equipamentos(obra_filtro_id, status="EM USO")
+elif pagina == "Dashboard Gerencial":
+    alertas = obter_alertas(obra_filtro_id, empresa_id=empresa_ativa_id)
+    fin = resumo_financeiro_completo(obra_filtro_id, empresa_id=empresa_ativa_id)
+    eqps = listar_movimentacoes_equipamentos(obra_filtro_id, status="EM USO", empresa_id=empresa_ativa_id)
 
     st.markdown('<div class="section-label">Patrimônio e Estoque Atual (Quanto Tenho Agora)</div>', unsafe_allow_html=True)
     render_kpi_cards([
@@ -625,7 +1121,7 @@ if pagina == "Dashboard Gerencial":
 
 # ===================== 2. MATERIAIS E ESTOQUE =====================
 elif pagina == "Materiais e Estoque":
-    mats = listar_materiais(obra_filtro_id)
+    mats = listar_materiais(obra_filtro_id, empresa_id=empresa_ativa_id)
     valor_total_mat = sum(float(m["valor_total"] or 0) for m in mats)
     criticos_mat = sum(1 for m in mats if float(m["quantidade_atual"]) <= float(m["estoque_minimo"]))
 
@@ -692,7 +1188,7 @@ elif pagina == "Materiais e Estoque":
                 if st.button("Excluir Material", type="secondary", disabled=not confirmar):
                     try:
                         m_sel = op_exc[esc_exc]
-                        excluir_material(m_sel["id"], None if user["perfil"] == "master" else user["obra_id"])
+                        excluir_material(m_sel["id"], None if user["perfil"] in ("master", "super_admin") else user["obra_id"])
                         st.success("Material excluído com sucesso!")
                         st.rerun()
                     except Exception as e:
@@ -773,7 +1269,7 @@ elif pagina == "Materiais e Estoque":
         dt_fim = f2.date_input("Data Final", value=date.today(), key="mat_dt_fim")
         tipo_f = f3.selectbox("Tipo", ["TODOS", "ENTRADA", "SAIDA", "AJUSTE"], key="mat_tipo_f")
 
-        movs = listar_movimentacoes_materiais(obra_filtro_id, dt_ini.isoformat(), dt_fim.isoformat(), tipo_f)
+        movs = listar_movimentacoes_materiais(obra_filtro_id, dt_ini.isoformat(), dt_fim.isoformat(), tipo_f, empresa_id=empresa_ativa_id)
         if movs:
             df_m = pd.DataFrame(movs)
             st.dataframe(df_m, use_container_width=True, hide_index=True)
@@ -783,9 +1279,9 @@ elif pagina == "Materiais e Estoque":
             st.info("Nenhuma movimentação encontrada no período selecionado.")
 
 
-# ===================== 3. FINANCEIRO (GERAL E POR OBRA) =====================
-elif pagina == "Financeiro":
-    if user["perfil"] == "master":
+# ===================== 3. CUSTOS E PATRIMÔNIO (GERAL E POR OBRA) =====================
+elif pagina == "Custos e Patrimônio":
+    if user["perfil"] in ("master", "super_admin"):
         opcoes_fin = {"Visão Geral (Todas as Obras)": None}
         for o in obras:
             opcoes_fin[f"{o['codigo']} - {o['nome']}"] = o["id"]
@@ -798,12 +1294,12 @@ elif pagina == "Financeiro":
                     idx_padrao = idx
                     break
 
-        visao_fin_label = st.selectbox("Escopo da Análise Financeira", chaves_fin, index=idx_padrao)
+        visao_fin_label = st.selectbox("Escopo da Análise de Custos e Patrimônio", chaves_fin, index=idx_padrao)
         obra_fin_id = opcoes_fin[visao_fin_label]
     else:
         obra_fin_id = user["obra_id"]
 
-    fin = resumo_financeiro_completo(obra_fin_id)
+    fin = resumo_financeiro_completo(obra_fin_id, empresa_id=empresa_ativa_id)
 
     st.markdown('<div class="section-label">Saldo Atual por Categoria (Quanto Tenho Agora)</div>', unsafe_allow_html=True)
     render_kpi_cards([
@@ -844,9 +1340,9 @@ elif pagina == "Financeiro":
             ]
             st.dataframe(df_cons, use_container_width=True, hide_index=True)
             st.download_button(
-                "Baixar Consolidado Financeiro CSV",
+                "Baixar Consolidado CSV",
                 df_cons.to_csv(index=False).encode("utf-8-sig"),
-                file_name="consolidado_financeiro_obras.csv",
+                file_name="consolidado_custos_patrimonio_obras.csv",
                 mime="text/csv",
             )
 
@@ -869,7 +1365,7 @@ elif pagina == "Financeiro":
                 )
                 st.altair_chart(chart_comp, use_container_width=True)
         else:
-            st.info("Nenhum dado financeiro disponível.")
+            st.info("Nenhum dado disponível.")
 
     with f_tab2:
         ranking_mat = fin["materiais_ranking"]
@@ -884,9 +1380,9 @@ elif pagina == "Financeiro":
             df_fin_mat["Peso no Estoque Mat. (%)"] = df_fin_mat["Peso no Estoque Mat. (%)"].round(2)
             st.dataframe(df_fin_mat, use_container_width=True, hide_index=True)
             st.download_button(
-                "Baixar Financeiro Materiais CSV",
+                "Baixar Custos Materiais CSV",
                 df_fin_mat.to_csv(index=False).encode("utf-8-sig"),
-                file_name="financeiro_materiais.csv",
+                file_name="custos_materiais.csv",
                 mime="text/csv",
             )
         else:
@@ -905,9 +1401,9 @@ elif pagina == "Financeiro":
             df_fin_epi["Peso no Estoque EPI (%)"] = df_fin_epi["Peso no Estoque EPI (%)"].round(2)
             st.dataframe(df_fin_epi, use_container_width=True, hide_index=True)
             st.download_button(
-                "Baixar Financeiro EPIs CSV",
+                "Baixar Custos EPIs CSV",
                 df_fin_epi.to_csv(index=False).encode("utf-8-sig"),
-                file_name="financeiro_epis.csv",
+                file_name="custos_epis.csv",
                 mime="text/csv",
             )
         else:
@@ -926,9 +1422,9 @@ elif pagina == "Financeiro":
             df_fin_eqp["Peso no Patrimônio (%)"] = df_fin_eqp["Peso no Patrimônio (%)"].round(2)
             st.dataframe(df_fin_eqp, use_container_width=True, hide_index=True)
             st.download_button(
-                "Baixar Financeiro Equipamentos CSV",
+                "Baixar Patrimônio Equipamentos CSV",
                 df_fin_eqp.to_csv(index=False).encode("utf-8-sig"),
-                file_name="financeiro_equipamentos.csv",
+                file_name="patrimonio_equipamentos.csv",
                 mime="text/csv",
             )
         else:
@@ -937,7 +1433,7 @@ elif pagina == "Financeiro":
 
 # ===================== 4. CONTROLE DE EPIs =====================
 elif pagina == "Controle de EPIs":
-    epis = listar_epis(obra_filtro_id)
+    epis = listar_epis(obra_filtro_id, empresa_id=empresa_ativa_id)
     total_unid_epi = sum(int(e["quantidade_atual"]) for e in epis)
     valor_total_epi = sum(float(e["valor_total"] or 0) for e in epis)
     criticos_epi = sum(1 for e in epis if int(e["quantidade_atual"]) <= int(e["estoque_minimo"]))
@@ -1070,7 +1566,7 @@ elif pagina == "Controle de EPIs":
         edt_fim = ef2.date_input("Data Final", value=date.today(), key="epi_dt_fim")
         etipo = ef3.selectbox("Tipo", ["TODOS", "ENTRADA", "SAIDA"], key="epi_tipo_f")
 
-        movs_epi = listar_movimentacoes_epi(obra_filtro_id, edt_ini.isoformat(), edt_fim.isoformat(), etipo)
+        movs_epi = listar_movimentacoes_epi(obra_filtro_id, edt_ini.isoformat(), edt_fim.isoformat(), etipo, empresa_id=empresa_ativa_id)
         if movs_epi:
             df_epi = pd.DataFrame(movs_epi)
             st.dataframe(df_epi, use_container_width=True, hide_index=True)
@@ -1086,7 +1582,7 @@ elif pagina == "Controle de EPIs":
 
 # ===================== 5. EQUIPAMENTOS E FERRAMENTAS =====================
 elif pagina == "Equipamentos e Ferramentas":
-    eqps = listar_equipamentos(obra_filtro_id)
+    eqps = listar_equipamentos(obra_filtro_id, empresa_id=empresa_ativa_id)
     total_eq = sum(int(e["quantidade_total"]) for e in eqps)
     disp_eq = sum(int(e["quantidade_disponivel"]) for e in eqps)
     uso_eq = sum(int(e["quantidade_em_uso"]) for e in eqps)
@@ -1193,7 +1689,7 @@ elif pagina == "Equipamentos e Ferramentas":
 
         with col_dev:
             st.subheader("Registrar Devolução")
-            em_uso = listar_movimentacoes_equipamentos(obra_filtro_id, status="EM USO")
+            em_uso = listar_movimentacoes_equipamentos(obra_filtro_id, status="EM USO", empresa_id=empresa_ativa_id)
             if em_uso:
                 op_dev = {
                     f"#{m['id']} | {m['equipamento_nome']} (x{m['quantidade']}) — {m['colaborador_nome']} ({m['data_entrega'][:10]})": m["id"]
@@ -1215,7 +1711,7 @@ elif pagina == "Equipamentos e Ferramentas":
     with q4:
         st.subheader("Histórico de Entregas e Devoluções")
         st_f = st.selectbox("Status", ["TODOS", "EM USO", "DEVOLVIDO"])
-        hist_eq = listar_movimentacoes_equipamentos(obra_filtro_id, status=st_f)
+        hist_eq = listar_movimentacoes_equipamentos(obra_filtro_id, status=st_f, empresa_id=empresa_ativa_id)
         if hist_eq:
             df_heq = pd.DataFrame(hist_eq)
             st.dataframe(df_heq, use_container_width=True, hide_index=True)
@@ -1231,7 +1727,7 @@ elif pagina == "Equipamentos e Ferramentas":
 
 # ===================== 6. COLABORADORES =====================
 elif pagina == "Colaboradores":
-    colabs = listar_colaboradores(obra_filtro_id)
+    colabs = listar_colaboradores(obra_filtro_id, empresa_id=empresa_ativa_id)
     funcoes_distintas = len({c["funcao"].strip().upper() for c in colabs})
 
     render_kpi_cards([
@@ -1264,22 +1760,34 @@ elif pagina == "Colaboradores":
             st.info("Nenhum colaborador cadastrado.")
 
 
-# ===================== 7. OBRAS E ACESSOS (MASTER) =====================
-elif pagina == "Obras e Acessos" and user["perfil"] == "master":
+# ===================== 7. OBRAS E ACESSOS (MASTER / SUPER ADMIN) =====================
+elif pagina == "Obras e Acessos" and user["perfil"] in ("master", "super_admin"):
     o_aba1, o_aba2 = st.tabs(["Gerenciar Obras", "Gerenciar Logins"])
 
     with o_aba1:
         col1, col2 = st.columns(2)
         with col1:
             st.subheader("Nova Obra")
+            if user["perfil"] == "super_admin":
+                emps_disp = listar_empresas()
+                if not emps_disp:
+                    st.warning("Cadastre uma empresa primeiro no Painel SaaS.")
+                    emp_destino_id = None
+                else:
+                    mapa_emp = {e["nome"]: e["id"] for e in emps_disp}
+                    emp_esc = st.selectbox("Empresa Proprietária", list(mapa_emp.keys()), key="obra_emp_dev")
+                    emp_destino_id = mapa_emp[emp_esc]
+            else:
+                emp_destino_id = user["empresa_id"]
+
             with st.form("form_nova_obra"):
                 cod = st.text_input("Código da Obra", placeholder="OBRA-03")
                 nome = st.text_input("Nome da Obra")
-                cli = st.text_input("Cliente", value="Vipetro")
+                cli = st.text_input("Cliente", value=user.get("empresa_nome") or "")
                 cid = st.text_input("Cidade")
                 if st.form_submit_button("Criar Obra", type="primary"):
                     try:
-                        criar_obra(cod, nome, cli, cid)
+                        criar_obra(emp_destino_id, cod, nome, cli, cid)
                         st.success("Obra criada com sucesso!")
                         st.rerun()
                     except Exception as e:
@@ -1287,7 +1795,7 @@ elif pagina == "Obras e Acessos" and user["perfil"] == "master":
 
         with col2:
             st.subheader("Excluir Obra")
-            obras_atuais = listar_obras()
+            obras_atuais = listar_obras(empresa_ativa_id)
             if obras_atuais:
                 op_ob = {f"{o['codigo']} - {o['nome']}": o["id"] for o in obras_atuais}
                 ob_del = st.selectbox("Selecione a obra para excluir", list(op_ob.keys()))
@@ -1302,14 +1810,25 @@ elif pagina == "Obras e Acessos" and user["perfil"] == "master":
 
         st.divider()
         st.subheader("Obras Cadastradas")
-        st.dataframe(pd.DataFrame(listar_obras()), use_container_width=True, hide_index=True)
+        obras_df = listar_obras(empresa_ativa_id)
+        if obras_df:
+            st.dataframe(pd.DataFrame(obras_df), use_container_width=True, hide_index=True)
 
     with o_aba2:
         col1, col2 = st.columns(2)
         with col1:
             st.subheader("Criar Novo Login")
-            obras_u = listar_obras()
+            if user["perfil"] == "super_admin":
+                emps_u = listar_empresas()
+                mapa_eu = {e["nome"]: e["id"] for e in emps_u}
+                emp_u_esc = st.selectbox("Empresa do Usuário", list(mapa_eu.keys()), key="usr_emp_dev") if mapa_eu else None
+                emp_u_id = mapa_eu[emp_u_esc] if emp_u_esc else None
+            else:
+                emp_u_id = user["empresa_id"]
+
+            obras_u = listar_obras(emp_u_id) if emp_u_id else []
             op_ou = {f"{o['codigo']} - {o['nome']}": o["id"] for o in obras_u}
+
             with st.form("form_novo_user"):
                 nome_u = st.text_input("Nome do Responsável")
                 login_u = st.text_input("Usuário (login)")
@@ -1324,6 +1843,7 @@ elif pagina == "Obras e Acessos" and user["perfil"] == "master":
                             senha_u,
                             perfil_u,
                             op_ou[obra_u] if (perfil_u == "obra" and obra_u) else None,
+                            empresa_id=emp_u_id,
                         )
                         st.success("Usuário criado!")
                         st.rerun()
@@ -1332,7 +1852,7 @@ elif pagina == "Obras e Acessos" and user["perfil"] == "master":
 
         with col2:
             st.subheader("Excluir Login")
-            todos_usuarios = listar_usuarios()
+            todos_usuarios = listar_usuarios(empresa_ativa_id)
             usuarios_excluiveis = [u for u in todos_usuarios if u["id"] != user["id"]]
             if usuarios_excluiveis:
                 op_u_del = {
@@ -1353,6 +1873,8 @@ elif pagina == "Obras e Acessos" and user["perfil"] == "master":
 
         st.divider()
         st.subheader("Logins Cadastrados")
-        df_usr = pd.DataFrame(listar_usuarios())[["id", "nome", "usuario", "perfil", "obra_nome"]]
-        df_usr.columns = ["ID", "Nome", "Login", "Perfil", "Obra Vinculada"]
-        st.dataframe(df_usr, use_container_width=True, hide_index=True)
+        usuarios_list = listar_usuarios(empresa_ativa_id)
+        if usuarios_list:
+            df_usr = pd.DataFrame(usuarios_list)[["id", "empresa_nome", "nome", "usuario", "perfil", "obra_nome"]]
+            df_usr.columns = ["ID", "Empresa", "Nome", "Login", "Perfil", "Obra Vinculada"]
+            st.dataframe(df_usr, use_container_width=True, hide_index=True)

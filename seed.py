@@ -5,6 +5,7 @@ from regras import (
     cadastrar_epi,
     cadastrar_equipamento,
     cadastrar_material,
+    criar_empresa,
     criar_obra,
     criar_usuario,
     entregar_epi,
@@ -22,12 +23,22 @@ def popular_dados_iniciais() -> None:
     if qtd_users > 0:
         return
 
-    obra1 = criar_obra("OBRA-01", "Obra Base Mossoró", "Vipetro", "Mossoró-RN")
-    obra2 = criar_obra("OBRA-02", "Obra Estação Canto do Amaro", "Vipetro", "Mossoró-RN")
+    # 1. Acesso Desenvolvedor (Super Admin): criado/alterado com `python trocar_dev.py`
 
-    criar_usuario("Gestor Master Vipetro", "master", "123456", "master")
-    criar_usuario("Almoxarife Obra 01", "obra1", "123456", "obra", obra1)
-    criar_usuario("Almoxarife Obra 02", "obra2", "123456", "obra", obra2)
+    # 2. Empresa Inicial de Demonstração (Vipetro)
+    emp1 = criar_empresa(
+        "Vipetro Construções e Montagens",
+        "00.000.000/0001-00",
+        "ENTERPRISE",
+        "contato@vipetro.com.br",
+    )
+
+    obra1 = criar_obra(emp1, "OBRA-01", "Obra Base Mossoró", "Vipetro", "Mossoró-RN")
+    obra2 = criar_obra(emp1, "OBRA-02", "Obra Estação Canto do Amaro", "Vipetro", "Mossoró-RN")
+
+    criar_usuario("Gestor Master Vipetro", "master", "123456", "master", empresa_id=emp1)
+    criar_usuario("Almoxarife Obra 01", "obra1", "123456", "obra", obra_id=obra1, empresa_id=emp1)
+    criar_usuario("Almoxarife Obra 02", "obra2", "123456", "obra", obra_id=obra2, empresa_id=emp1)
 
     c1 = cadastrar_colaborador(obra1, "MAT001", "Carlos Henrique", "Soldador")
     cadastrar_colaborador(obra1, "MAT002", "João Batista", "Ajudante")
@@ -55,4 +66,4 @@ def popular_dados_iniciais() -> None:
 
 if __name__ == "__main__":
     popular_dados_iniciais()
-    print("Banco populado com sucesso!")
+    print("Banco OBRACONTROL REV007 populado com sucesso!")

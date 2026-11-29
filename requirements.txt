@@ -1,4 +1,5 @@
-streamlit
+streamlit>=1.39
 pandas
 altair
 Pillow
+psycopg2-binary>=2.9.9
