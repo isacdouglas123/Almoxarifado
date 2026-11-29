@@ -8,6 +8,7 @@ from pathlib import Path
 import altair as alt
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 from PIL import Image, ImageChops
 
 from regras import (
@@ -46,6 +47,7 @@ from regras import (
     vincular_epi_funcao,
 )
 from email_utils import EmailNaoConfigurado, enviar_solicitacao_implantacao
+from relatorios import formatar_brl, gerar_csv_com_cabecalho, montar_html_relatorio_executivo
 from seed import popular_dados_iniciais
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -970,6 +972,56 @@ def selecionar_obra_acao(chave: str) -> int | None:
     return mapa[esc]
 
 
+def _resolver_contexto_relatorio(obra_alvo_id: int | None = None) -> tuple[str, str, str]:
+    empresa_sistema = "OBRACONTROL"
+    if user["perfil"] == "super_admin":
+        empresa_obra = emp_sel_label if empresa_ativa_id else "Todas as Empresas"
+    else:
+        empresa_obra = user.get("empresa_nome") or "Empresa Cliente"
+
+    oid = obra_alvo_id if obra_alvo_id is not None else obra_filtro_id
+    if oid is not None:
+        obra_obj = next((o for o in obras if o["id"] == oid), None)
+        if not obra_obj and user.get("obra_id") == oid:
+            obra_label = user.get("obra_nome") or str(oid)
+        else:
+            obra_label = f"{obra_obj['codigo']} - {obra_obj['nome']}" if obra_obj else str(oid)
+    else:
+        obra_label = "Todas as Obras (Consolidado)"
+
+    return empresa_sistema, empresa_obra, obra_label
+
+
+def _exibir_relatorio_padrao(
+    titulo: str,
+    df: pd.DataFrame,
+    nome_arquivo_csv: str,
+    resumo_cards: list[dict],
+    totais_rodape: list[str] | None = None,
+    obra_alvo_id: int | None = None,
+    subtitulo_extra: str = "",
+    chave_exp: str = "exp_rel",
+) -> None:
+    emp_sis, emp_obr, obr_lbl = _resolver_contexto_relatorio(obra_alvo_id)
+    st.dataframe(df, use_container_width=True, hide_index=True)
+    csv_bytes = gerar_csv_com_cabecalho(titulo, emp_sis, emp_obr, obr_lbl, df)
+    st.download_button("Baixar Relatório CSV", csv_bytes, file_name=nome_arquivo_csv, mime="text/csv")
+
+    with st.expander("Visualizar Relatório Padrão Corporativo (Impressão / PDF)", expanded=False):
+        html_doc = montar_html_relatorio_executivo(
+            titulo_relatorio=titulo,
+            empresa_sistema=emp_sis,
+            empresa_obra=emp_obr,
+            obra_label=obr_lbl,
+            resumo_cards=resumo_cards,
+            colunas=list(df.columns),
+            linhas=df.values.tolist(),
+            totais_rodape=totais_rodape,
+            subtitulo_extra=subtitulo_extra,
+        )
+        components.html(html_doc, height=620, scrolling=True)
+
+
 st.markdown(
     f"""
     <div class="vipetro-header">
@@ -1269,9 +1321,24 @@ elif pagina == "Materiais e Estoque":
         movs = listar_movimentacoes_materiais(obra_filtro_id, dt_ini.isoformat(), dt_fim.isoformat(), tipo_f, empresa_id=empresa_ativa_id)
         if movs:
             df_m = pd.DataFrame(movs)
-            st.dataframe(df_m, use_container_width=True, hide_index=True)
-            csv_bytes = df_m.to_csv(index=False).encode("utf-8-sig")
-            st.download_button("Baixar Relatório CSV", csv_bytes, file_name="relatorio_materiais.csv", mime="text/csv")
+            qtd_soma = float(pd.to_numeric(df_m["Quantidade"], errors="coerce").fillna(0).sum())
+            val_soma = float(
+                (
+                    pd.to_numeric(df_m["Quantidade"], errors="coerce").fillna(0)
+                    * pd.to_numeric(df_m["Valor_Unitario"], errors="coerce").fillna(0)
+                ).sum()
+            )
+            _exibir_relatorio_padrao(
+                titulo="Relatório de Movimentação de Materiais",
+                df=df_m,
+                nome_arquivo_csv="relatorio_materiais.csv",
+                resumo_cards=[
+                    {"valor": str(len(df_m)), "label": "Registros", "sub": tipo_f},
+                    {"valor": f"{qtd_soma:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."), "label": "Qtd. Movimentada", "sub": "Período"},
+                    {"valor": formatar_brl(val_soma), "label": "Valor Movimentado", "sub": "Qtd × Unit."},
+                ],
+                subtitulo_extra=f"Período: {dt_ini.strftime('%d/%m/%Y')} a {dt_fim.strftime('%d/%m/%Y')}",
+            )
         else:
             st.info("Nenhuma movimentação encontrada no período selecionado.")
 
@@ -1335,12 +1402,27 @@ elif pagina == "Custos e Patrimônio":
                 "Entrada Equipamentos (R$)",
                 "Total Entradas (R$)",
             ]
-            st.dataframe(df_cons, use_container_width=True, hide_index=True)
-            st.download_button(
-                "Baixar Consolidado CSV",
-                df_cons.to_csv(index=False).encode("utf-8-sig"),
-                file_name="consolidado_custos_patrimonio_obras.csv",
-                mime="text/csv",
+            _exibir_relatorio_padrao(
+                titulo="Consolidado de Custos e Patrimônio por Obra",
+                df=df_cons,
+                nome_arquivo_csv="consolidado_custos_patrimonio_obras.csv",
+                resumo_cards=[
+                    {"valor": str(len(df_cons)), "label": "Obras", "sub": "Escopo"},
+                    {"valor": formatar_brl(fin["total_atual"]), "label": "Total Atual", "sub": "Em Mãos"},
+                    {"valor": formatar_brl(fin["total_entradas_geral"]), "label": "Total Entradas", "sub": "Acumulado"},
+                ],
+                totais_rodape=[
+                    "TOTAL GERAL",
+                    formatar_brl(fin["materiais_atual"]),
+                    formatar_brl(fin["epis_atual"]),
+                    formatar_brl(fin["equipamentos_atual"]),
+                    formatar_brl(fin["total_atual"]),
+                    formatar_brl(fin["materiais_entradas"]),
+                    formatar_brl(fin["epis_entradas"]),
+                    formatar_brl(fin["equipamentos_entradas"]),
+                    formatar_brl(fin["total_entradas_geral"]),
+                ],
+                obra_alvo_id=obra_fin_id,
             )
 
             df_chart = pd.DataFrame([
@@ -1375,12 +1457,15 @@ elif pagina == "Custos e Patrimônio":
                 "Valor Unit. (R$)", "Valor Total (R$)", "Peso no Estoque Mat. (%)",
             ]
             df_fin_mat["Peso no Estoque Mat. (%)"] = df_fin_mat["Peso no Estoque Mat. (%)"].round(2)
-            st.dataframe(df_fin_mat, use_container_width=True, hide_index=True)
-            st.download_button(
-                "Baixar Custos Materiais CSV",
-                df_fin_mat.to_csv(index=False).encode("utf-8-sig"),
-                file_name="custos_materiais.csv",
-                mime="text/csv",
+            _exibir_relatorio_padrao(
+                titulo="Custos de Materiais em Estoque",
+                df=df_fin_mat,
+                nome_arquivo_csv="custos_materiais.csv",
+                resumo_cards=[
+                    {"valor": str(len(df_fin_mat)), "label": "Itens", "sub": "Materiais"},
+                    {"valor": formatar_brl(fin["materiais_atual"]), "label": "Valor Total", "sub": "Estoque Atual"},
+                ],
+                obra_alvo_id=obra_fin_id,
             )
         else:
             st.info("Nenhum material cadastrado.")
@@ -1396,12 +1481,15 @@ elif pagina == "Custos e Patrimônio":
                 "Valor Unit. (R$)", "Valor Total (R$)", "Peso no Estoque EPI (%)",
             ]
             df_fin_epi["Peso no Estoque EPI (%)"] = df_fin_epi["Peso no Estoque EPI (%)"].round(2)
-            st.dataframe(df_fin_epi, use_container_width=True, hide_index=True)
-            st.download_button(
-                "Baixar Custos EPIs CSV",
-                df_fin_epi.to_csv(index=False).encode("utf-8-sig"),
-                file_name="custos_epis.csv",
-                mime="text/csv",
+            _exibir_relatorio_padrao(
+                titulo="Custos de EPIs em Estoque",
+                df=df_fin_epi,
+                nome_arquivo_csv="custos_epis.csv",
+                resumo_cards=[
+                    {"valor": str(len(df_fin_epi)), "label": "Tipos de EPI", "sub": "Estoque"},
+                    {"valor": formatar_brl(fin["epis_atual"]), "label": "Valor Total", "sub": "Estoque Atual"},
+                ],
+                obra_alvo_id=obra_fin_id,
             )
         else:
             st.info("Nenhum EPI cadastrado.")
@@ -1417,12 +1505,15 @@ elif pagina == "Custos e Patrimônio":
                 "Valor Unit. (R$)", "Valor Total (R$)", "Peso no Patrimônio (%)",
             ]
             df_fin_eqp["Peso no Patrimônio (%)"] = df_fin_eqp["Peso no Patrimônio (%)"].round(2)
-            st.dataframe(df_fin_eqp, use_container_width=True, hide_index=True)
-            st.download_button(
-                "Baixar Patrimônio Equipamentos CSV",
-                df_fin_eqp.to_csv(index=False).encode("utf-8-sig"),
-                file_name="patrimonio_equipamentos.csv",
-                mime="text/csv",
+            _exibir_relatorio_padrao(
+                titulo="Patrimônio de Equipamentos e Ferramentas",
+                df=df_fin_eqp,
+                nome_arquivo_csv="patrimonio_equipamentos.csv",
+                resumo_cards=[
+                    {"valor": str(len(df_fin_eqp)), "label": "Itens", "sub": "Patrimônio"},
+                    {"valor": formatar_brl(fin["equipamentos_atual"]), "label": "Valor Patrimonial", "sub": "Total"},
+                ],
+                obra_alvo_id=obra_fin_id,
             )
         else:
             st.info("Nenhum equipamento cadastrado.")
@@ -1566,12 +1657,23 @@ elif pagina == "Controle de EPIs":
         movs_epi = listar_movimentacoes_epi(obra_filtro_id, edt_ini.isoformat(), edt_fim.isoformat(), etipo, empresa_id=empresa_ativa_id)
         if movs_epi:
             df_epi = pd.DataFrame(movs_epi)
-            st.dataframe(df_epi, use_container_width=True, hide_index=True)
-            st.download_button(
-                "Baixar Relatório EPI CSV",
-                df_epi.to_csv(index=False).encode("utf-8-sig"),
-                file_name="relatorio_epis.csv",
-                mime="text/csv",
+            qtd_epi_soma = float(pd.to_numeric(df_epi["Quantidade"], errors="coerce").fillna(0).sum())
+            val_epi_soma = float(
+                (
+                    pd.to_numeric(df_epi["Quantidade"], errors="coerce").fillna(0)
+                    * pd.to_numeric(df_epi["Valor_Unitario"], errors="coerce").fillna(0)
+                ).sum()
+            )
+            _exibir_relatorio_padrao(
+                titulo="Relatório de Entradas e Saídas de EPIs",
+                df=df_epi,
+                nome_arquivo_csv="relatorio_epis.csv",
+                resumo_cards=[
+                    {"valor": str(len(df_epi)), "label": "Registros", "sub": etipo},
+                    {"valor": str(int(qtd_epi_soma)), "label": "Unidades", "sub": "Período"},
+                    {"valor": formatar_brl(val_epi_soma), "label": "Valor Total", "sub": "Qtd × Unit."},
+                ],
+                subtitulo_extra=f"Período: {edt_ini.strftime('%d/%m/%Y')} a {edt_fim.strftime('%d/%m/%Y')}",
             )
         else:
             st.info("Nenhuma movimentação de EPI encontrada no período.")
@@ -1711,12 +1813,15 @@ elif pagina == "Equipamentos e Ferramentas":
         hist_eq = listar_movimentacoes_equipamentos(obra_filtro_id, status=st_f, empresa_id=empresa_ativa_id)
         if hist_eq:
             df_heq = pd.DataFrame(hist_eq)
-            st.dataframe(df_heq, use_container_width=True, hide_index=True)
-            st.download_button(
-                "Baixar Histórico CSV",
-                df_heq.to_csv(index=False).encode("utf-8-sig"),
-                file_name="historico_equipamentos.csv",
-                mime="text/csv",
+            _exibir_relatorio_padrao(
+                titulo="Histórico de Equipamentos e Ferramentas",
+                df=df_heq,
+                nome_arquivo_csv="historico_equipamentos.csv",
+                resumo_cards=[
+                    {"valor": str(len(df_heq)), "label": "Movimentações", "sub": st_f},
+                    {"valor": str(int(pd.to_numeric(df_heq["quantidade"], errors="coerce").fillna(0).sum())), "label": "Unidades", "sub": "Total"},
+                ],
+                subtitulo_extra=f"Status: {st_f}",
             )
         else:
             st.info("Nenhuma movimentação registrada.")
