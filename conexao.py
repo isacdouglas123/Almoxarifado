@@ -1,3 +1,4 @@
+import hashlib
 import os
 import re
 import sqlite3
@@ -155,13 +156,13 @@ def conectar():
         import psycopg2
         from psycopg2.extras import DictCursor
 
-        kwargs = {"cursor_factory": DictCursor}
+        kwargs = {"cursor_factory": DictCursor, "connect_timeout": 10}
         if "sslmode=" not in database_url:
             kwargs["sslmode"] = "require"
         raw_conn = psycopg2.connect(database_url, **kwargs)
         return _PostgresConnectionWrapper(raw_conn)
 
-    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+    conn = sqlite3.connect(DB_PATH, check_same_thread=False, timeout=10)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
     return conn
@@ -177,6 +178,10 @@ def _adicionar_coluna_se_nao_existir(conn, tabela: str, coluna: str, definicao: 
     colunas = [row["name"] for row in cur.fetchall()]
     if coluna not in colunas:
         conn.execute(f"ALTER TABLE {tabela} ADD COLUMN {coluna} {definicao}")
+
+
+def gerar_hash_senha(senha: str) -> str:
+    return hashlib.sha256(senha.encode("utf-8")).hexdigest()
 
 
 def inicializar_banco() -> None:
@@ -514,16 +519,17 @@ def inicializar_banco() -> None:
             """
         )
 
-    _adicionar_coluna_se_nao_existir(conn, "empresas", "email_contato", "TEXT")
-    _adicionar_coluna_se_nao_existir(conn, "obras", "empresa_id", "INTEGER NOT NULL DEFAULT 1")
-    _adicionar_coluna_se_nao_existir(conn, "usuarios", "empresa_id", "INTEGER")
-    _adicionar_coluna_se_nao_existir(conn, "materiais", "valor_unitario", "REAL NOT NULL DEFAULT 0")
-    _adicionar_coluna_se_nao_existir(conn, "movimentacoes_materiais", "valor_unitario", "REAL NOT NULL DEFAULT 0")
-    _adicionar_coluna_se_nao_existir(conn, "movimentacoes_materiais", "quantidade_anterior", "REAL")
-    _adicionar_coluna_se_nao_existir(conn, "movimentacoes_materiais", "quantidade_nova", "REAL")
-    _adicionar_coluna_se_nao_existir(conn, "epis", "valor_unitario", "REAL NOT NULL DEFAULT 0")
-    _adicionar_coluna_se_nao_existir(conn, "movimentacoes_epi", "valor_unitario", "REAL NOT NULL DEFAULT 0")
-    _adicionar_coluna_se_nao_existir(conn, "equipamentos", "valor_unitario", "REAL NOT NULL DEFAULT 0")
+    if not getattr(conn, "is_postgres", False):
+        _adicionar_coluna_se_nao_existir(conn, "empresas", "email_contato", "TEXT")
+        _adicionar_coluna_se_nao_existir(conn, "obras", "empresa_id", "INTEGER NOT NULL DEFAULT 1")
+        _adicionar_coluna_se_nao_existir(conn, "usuarios", "empresa_id", "INTEGER")
+        _adicionar_coluna_se_nao_existir(conn, "materiais", "valor_unitario", "REAL NOT NULL DEFAULT 0")
+        _adicionar_coluna_se_nao_existir(conn, "movimentacoes_materiais", "valor_unitario", "REAL NOT NULL DEFAULT 0")
+        _adicionar_coluna_se_nao_existir(conn, "movimentacoes_materiais", "quantidade_anterior", "REAL")
+        _adicionar_coluna_se_nao_existir(conn, "movimentacoes_materiais", "quantidade_nova", "REAL")
+        _adicionar_coluna_se_nao_existir(conn, "epis", "valor_unitario", "REAL NOT NULL DEFAULT 0")
+        _adicionar_coluna_se_nao_existir(conn, "movimentacoes_epi", "valor_unitario", "REAL NOT NULL DEFAULT 0")
+        _adicionar_coluna_se_nao_existir(conn, "equipamentos", "valor_unitario", "REAL NOT NULL DEFAULT 0")
 
     conn.commit()
     conn.close()

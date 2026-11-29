@@ -7,6 +7,24 @@ def gerar_hash_senha(senha: str) -> str:
     return hashlib.sha256(senha.encode("utf-8")).hexdigest()
 
 
+def limpar_cache_dados() -> None:
+    try:
+        import streamlit as st
+
+        st.cache_data.clear()
+    except Exception:
+        pass
+
+
+def _cache_leitura(func):
+    try:
+        import streamlit as st
+
+        return st.cache_data(ttl=25, show_spinner=False)(func)
+    except Exception:
+        return func
+
+
 # ==============================================================================
 # EMPRESAS (MULTI-TENANT / SUPER ADMIN)
 # ==============================================================================
@@ -22,9 +40,11 @@ def criar_empresa(nome: str, cnpj: str = "", plano: str = "PROFISSIONAL", email_
     emp_id = cur.lastrowid
     conn.commit()
     conn.close()
+    limpar_cache_dados()
     return emp_id
 
 
+@_cache_leitura
 def listar_empresas():
     conn = conectar()
     rows = conn.execute(
@@ -45,6 +65,7 @@ def alternar_status_empresa(empresa_id: int, ativa: bool) -> None:
     conn.execute("UPDATE empresas SET ativa = ? WHERE id = ?", (1 if ativa else 0, empresa_id))
     conn.commit()
     conn.close()
+    limpar_cache_dados()
 
 
 def excluir_empresa(empresa_id: int) -> None:
@@ -66,6 +87,7 @@ def excluir_empresa(empresa_id: int) -> None:
     cur.execute("DELETE FROM empresas WHERE id = ?", (empresa_id,))
     conn.commit()
     conn.close()
+    limpar_cache_dados()
 
 
 # ==============================================================================
@@ -88,9 +110,11 @@ def criar_obra(empresa_id: int, codigo: str, nome: str, cliente: str = "", cidad
     obra_id = cur.lastrowid
     conn.commit()
     conn.close()
+    limpar_cache_dados()
     return obra_id
 
 
+@_cache_leitura
 def listar_obras(empresa_id: int | None = None):
     conn = conectar()
     if empresa_id is not None:
@@ -120,6 +144,7 @@ def excluir_obra(obra_id: int) -> None:
     cur.execute("DELETE FROM obras WHERE id = ?", (obra_id,))
     conn.commit()
     conn.close()
+    limpar_cache_dados()
 
 
 def criar_usuario(
@@ -144,6 +169,7 @@ def criar_usuario(
     uid = cur.lastrowid
     conn.commit()
     conn.close()
+    limpar_cache_dados()
     return uid
 
 
@@ -172,6 +198,7 @@ def autenticar_usuario(usuario: str, senha: str) -> dict | None:
     return user_dict
 
 
+@_cache_leitura
 def listar_usuarios(empresa_id: int | None = None):
     conn = conectar()
     query = """
@@ -199,6 +226,7 @@ def excluir_usuario(usuario_id: int, usuario_logado_id: int) -> None:
     conn.execute("DELETE FROM usuarios WHERE id = ?", (usuario_id,))
     conn.commit()
     conn.close()
+    limpar_cache_dados()
 
 
 # ==============================================================================
@@ -221,9 +249,11 @@ def cadastrar_colaborador(obra_id: int, matricula: str, nome: str, funcao: str) 
     cid = cur.lastrowid
     conn.commit()
     conn.close()
+    limpar_cache_dados()
     return cid
 
 
+@_cache_leitura
 def listar_colaboradores(obra_id: int | None = None, empresa_id: int | None = None):
     conn = conectar()
     query = """
@@ -283,6 +313,7 @@ def cadastrar_material(
         )
     conn.commit()
     conn.close()
+    limpar_cache_dados()
     return mat_id
 
 
@@ -298,6 +329,7 @@ def excluir_material(material_id: int, obra_id_restrito: int | None = None) -> N
     cur.execute("DELETE FROM materiais WHERE id = ?", (material_id,))
     conn.commit()
     conn.close()
+    limpar_cache_dados()
 
 
 def movimentar_material(
@@ -344,6 +376,7 @@ def movimentar_material(
     )
     conn.commit()
     conn.close()
+    limpar_cache_dados()
 
 
 def ajustar_estoque_material(
@@ -365,6 +398,7 @@ def ajustar_estoque_material(
     )
 
 
+@_cache_leitura
 def listar_materiais(obra_id: int | None = None, empresa_id: int | None = None):
     conn = conectar()
     query = """
@@ -386,6 +420,7 @@ def listar_materiais(obra_id: int | None = None, empresa_id: int | None = None):
     return [dict(r) for r in rows]
 
 
+@_cache_leitura
 def listar_movimentacoes_materiais(
     obra_id: int | None = None,
     data_ini: str | None = None,
@@ -464,6 +499,7 @@ def cadastrar_epi(
         )
     conn.commit()
     conn.close()
+    limpar_cache_dados()
     return epi_id
 
 
@@ -495,6 +531,7 @@ def entrada_estoque_epi(
     )
     conn.commit()
     conn.close()
+    limpar_cache_dados()
 
 
 def vincular_epi_funcao(obra_id: int, funcao: str, epi_id: int) -> None:
@@ -507,6 +544,7 @@ def vincular_epi_funcao(obra_id: int, funcao: str, epi_id: int) -> None:
     )
     conn.commit()
     conn.close()
+    limpar_cache_dados()
 
 
 def entregar_epi(
@@ -548,8 +586,10 @@ def entregar_epi(
     )
     conn.commit()
     conn.close()
+    limpar_cache_dados()
 
 
+@_cache_leitura
 def listar_epis(obra_id: int | None = None, empresa_id: int | None = None):
     conn = conectar()
     query = """
@@ -571,6 +611,7 @@ def listar_epis(obra_id: int | None = None, empresa_id: int | None = None):
     return [dict(r) for r in rows]
 
 
+@_cache_leitura
 def listar_movimentacoes_epi(
     obra_id: int | None = None,
     data_ini: str | None = None,
@@ -638,6 +679,7 @@ def cadastrar_equipamento(
     eq_id = cur.lastrowid
     conn.commit()
     conn.close()
+    limpar_cache_dados()
     return eq_id
 
 
@@ -646,6 +688,7 @@ def atualizar_valor_equipamento(equipamento_id: int, novo_valor: float) -> None:
     conn.execute("UPDATE equipamentos SET valor_unitario = ? WHERE id = ?", (novo_valor, equipamento_id))
     conn.commit()
     conn.close()
+    limpar_cache_dados()
 
 
 def entregar_equipamento(
@@ -679,6 +722,7 @@ def entregar_equipamento(
     )
     conn.commit()
     conn.close()
+    limpar_cache_dados()
 
 
 def devolver_equipamento(mov_id: int, responsavel_devolucao: str, observacao_devolucao: str = "") -> None:
@@ -707,8 +751,10 @@ def devolver_equipamento(mov_id: int, responsavel_devolucao: str, observacao_dev
     )
     conn.commit()
     conn.close()
+    limpar_cache_dados()
 
 
+@_cache_leitura
 def listar_equipamentos(obra_id: int | None = None, empresa_id: int | None = None):
     conn = conectar()
     query = """
@@ -733,6 +779,7 @@ def listar_equipamentos(obra_id: int | None = None, empresa_id: int | None = Non
     return [dict(r) for r in rows]
 
 
+@_cache_leitura
 def listar_movimentacoes_equipamentos(
     obra_id: int | None = None,
     status: str = "TODOS",
@@ -768,6 +815,7 @@ def listar_movimentacoes_equipamentos(
 # ==============================================================================
 # ALERTAS E RESUMO FINANCEIRO / CUSTOS E PATRIMÔNIO
 # ==============================================================================
+@_cache_leitura
 def obter_alertas(obra_id: int | None = None, empresa_id: int | None = None) -> dict:
     conn = conectar()
     filtro = "WHERE 1=1"
@@ -849,6 +897,7 @@ def obter_alertas(obra_id: int | None = None, empresa_id: int | None = None) -> 
     }
 
 
+@_cache_leitura
 def resumo_financeiro_completo(obra_id: int | None = None, empresa_id: int | None = None) -> dict:
     mats = listar_materiais(obra_id, empresa_id=empresa_id)
     epis = listar_epis(obra_id, empresa_id=empresa_id)

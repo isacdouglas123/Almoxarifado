@@ -59,7 +59,7 @@ def enviar_solicitacao_implantacao(dados: dict) -> None:
     msg["Subject"] = f"Solicitação de Implantação - {empresa}"
     msg["From"] = remetente
     msg["To"] = EMAIL_DESTINO
-    msg["Reply-To"] = email_contato  # responder no Gmail já vai para o cliente
+    msg["Reply-To"] = email_contato
     msg.set_content(corpo)
 
     contexto = ssl.create_default_context()

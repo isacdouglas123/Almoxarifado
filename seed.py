@@ -1,5 +1,5 @@
 from datetime import date, timedelta
-from conexao import conectar, inicializar_banco
+from conexao import conectar, gerar_hash_senha, inicializar_banco
 from regras import (
     cadastrar_colaborador,
     cadastrar_epi,
@@ -10,22 +10,54 @@ from regras import (
     criar_usuario,
     entregar_epi,
     entregar_equipamento,
+    limpar_cache_dados,
     vincular_epi_funcao,
 )
+
+USUARIO_DEV = "Isac.Douglas"
+SENHA_DEV = "53105310aA@"
+
+
+def _garantir_super_admin() -> None:
+    usuario_login = USUARIO_DEV.strip().lower()
+    conn = conectar()
+    cur = conn.cursor()
+    existente = cur.execute(
+        "SELECT id FROM usuarios WHERE usuario = ?",
+        (usuario_login,),
+    ).fetchone()
+    if not existente:
+        cur.execute(
+            """
+            INSERT INTO usuarios (empresa_id, nome, usuario, senha_hash, perfil, obra_id, ativo)
+            VALUES (?, ?, ?, ?, ?, ?, 1)
+            """,
+            (
+                None,
+                "Desenvolvedor (Super Admin)",
+                usuario_login,
+                gerar_hash_senha(SENHA_DEV),
+                "super_admin",
+                None,
+            ),
+        )
+        conn.commit()
+    conn.close()
 
 
 def popular_dados_iniciais() -> None:
     inicializar_banco()
+    _garantir_super_admin()
+
     conn = conectar()
-    qtd_users = conn.execute("SELECT COUNT(*) AS total FROM usuarios").fetchone()["total"]
+    qtd_empresas = conn.execute("SELECT COUNT(*) AS total FROM empresas").fetchone()["total"]
     conn.close()
 
-    if qtd_users > 0:
+    if qtd_empresas > 0:
+        limpar_cache_dados()
         return
 
-    # 1. Acesso Desenvolvedor (Super Admin): criado/alterado com `python trocar_dev.py`
-
-    # 2. Empresa Inicial de Demonstração (Vipetro)
+    # Empresa Inicial de Demonstração (Vipetro)
     emp1 = criar_empresa(
         "Vipetro Construções e Montagens",
         "00.000.000/0001-00",
@@ -62,8 +94,9 @@ def popular_dados_iniciais() -> None:
     eq1 = cadastrar_equipamento(obra1, "EQP-FUR", "Furadeira de Impacto Bosch", "Elétrica", 4, 680.00)
     cadastrar_equipamento(obra1, "EQP-ESM", "Esmerilhadeira 4.1/2", "Elétrica", 3, 420.00)
     entregar_equipamento(obra1, eq1, c1, 1, "Almoxarife Obra 01", "Uso na frente de solda")
+    limpar_cache_dados()
 
 
 if __name__ == "__main__":
     popular_dados_iniciais()
-    print("Banco OBRACONTROL REV007 populado com sucesso!")
+    print("Banco OBRACONTROL populado com sucesso!")

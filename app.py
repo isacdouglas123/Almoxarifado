@@ -56,7 +56,9 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-popular_dados_iniciais()
+if "banco_inicializado" not in st.session_state:
+    popular_dados_iniciais()
+    st.session_state["banco_inicializado"] = True
 
 
 def _encontrar_arquivo_imagem(palavras_chave: list[str], ignorar: list[str] | None = None) -> Path | None:
@@ -75,8 +77,12 @@ def _encontrar_arquivo_imagem(palavras_chave: list[str], ignorar: list[str] | No
     return None
 
 
-def _preparar_logo_transparente(path: Path | None) -> str:
-    if not path or not path.exists():
+@st.cache_data(show_spinner=False)
+def _preparar_logo_transparente(path_str: str | None) -> str:
+    if not path_str:
+        return ""
+    path = Path(path_str)
+    if not path.exists():
         return ""
     img = Image.open(path).convert("RGB")
     fundo = Image.new("RGB", img.size, (255, 255, 255))
@@ -100,12 +106,15 @@ def _preparar_logo_transparente(path: Path | None) -> str:
     return base64.b64encode(buf.getvalue()).decode("utf-8")
 
 
-def _obter_fundo_login_css(path: Path | None) -> str:
-    if path and path.exists():
-        b64 = base64.b64encode(path.read_bytes()).decode("utf-8")
-        ext = path.suffix.lstrip(".").lower()
-        mime = "jpeg" if ext in ("jpg", "jpeg") else ext
-        return f"url('data:image/{mime};base64,{b64}')"
+@st.cache_data(show_spinner=False)
+def _obter_fundo_login_css(path_str: str | None) -> str:
+    if path_str:
+        path = Path(path_str)
+        if path.exists():
+            b64 = base64.b64encode(path.read_bytes()).decode("utf-8")
+            ext = path.suffix.lstrip(".").lower()
+            mime = "jpeg" if ext in ("jpg", "jpeg") else ext
+            return f"url('data:image/{mime};base64,{b64}')"
 
     svg = (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice">'
@@ -119,7 +128,7 @@ def _obter_fundo_login_css(path: Path | None) -> str:
 
 LOGO_PATH = _encontrar_arquivo_imagem(["logo", "vipetro", "whatsapp"], ignorar=["fundo", "banner"])
 FUNDO_PATH = _encontrar_arquivo_imagem(["fundo", "banner"])
-LOGO_B64 = _preparar_logo_transparente(LOGO_PATH)
+LOGO_B64 = _preparar_logo_transparente(str(LOGO_PATH) if LOGO_PATH else None)
 
 
 def formatar_moeda(valor: float) -> str:
@@ -213,7 +222,7 @@ def dialog_solicitar_implantacao():
 
 
 def tela_landing_e_login():
-    fundo_css = _obter_fundo_login_css(FUNDO_PATH)
+    fundo_css = _obter_fundo_login_css(str(FUNDO_PATH) if FUNDO_PATH else None)
     marca_html = (
         '<div style="line-height:1.1;">'
         '<div style="font-weight:900;font-size:1.75rem;letter-spacing:2.5px;">'
@@ -437,18 +446,6 @@ def tela_landing_e_login():
             line-height: 1.55;
             margin: 0;
         }}
-        .lp-cta-banner {{
-            background: linear-gradient(90deg, #071934 0%, #1649B8 100%);
-            border-radius: 12px;
-            padding: 2.3rem 3rem;
-            color: #FFFFFF;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            gap: 1.5rem;
-            flex-wrap: wrap;
-            margin: 2.2rem 4rem 2.5rem 4rem;
-        }}
         .st-key-cta_banner {{
             background: linear-gradient(90deg, #071934 0%, #1649B8 100%);
             border-radius: 12px;
@@ -547,7 +544,7 @@ def tela_landing_e_login():
                     """,
                     unsafe_allow_html=True,
                 )
-                usuario = st.text_input("Usuário", placeholder="Ex: master ou obra1")
+                usuario = st.text_input("Usuário", placeholder="Ex: dev, master ou obra1")
                 senha = st.text_input("Senha", type="password", placeholder="Digite sua senha")
                 entrar = st.form_submit_button("ENTRAR NO SISTEMA", type="primary", use_container_width=True)
                 if entrar:
