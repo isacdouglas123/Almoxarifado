@@ -159,6 +159,55 @@ def render_kpi_cards(cards: list[tuple]) -> None:
             )
 
 
+def _serie_numerica_por_padrao(df: pd.DataFrame, padroes: tuple[str, ...]) -> pd.Series:
+    for col in df.columns:
+        col_low = str(col).strip().lower()
+        if any(p in col_low for p in padroes):
+            return pd.to_numeric(df[col], errors="coerce").fillna(0.0)
+    return pd.Series([0.0] * len(df), index=df.index, dtype="float64")
+
+
+def _resumo_movimentacoes_seguro(df: pd.DataFrame) -> tuple[float, float]:
+    qtd_s = _serie_numerica_por_padrao(df, ("quantidade", "qtd"))
+    val_total_s = _serie_numerica_por_padrao(df, ("valor_total", "valortotal", "total"))
+    val_unit_s = _serie_numerica_por_padrao(df, ("valor_unitario", "valorunitario", "unitario", "valor"))
+
+    qtd_soma = float(qtd_s.sum())
+    if float(val_total_s.abs().sum()) > 0:
+        val_soma = float(val_total_s.sum())
+    else:
+        val_soma = float((qtd_s * val_unit_s).sum())
+    return qtd_soma, val_soma
+
+
+def _filtrar_df_por_data(df: pd.DataFrame, dt_ini: date, dt_fim: date) -> pd.DataFrame:
+    if df.empty:
+        return df
+
+    col_data = None
+    prioridades = ("data_entrega", "data", "criado_em", "data_movimentacao", "data_devolucao")
+    cols_lower = {str(c).strip().lower(): c for c in df.columns}
+    for chave in prioridades:
+        if chave in cols_lower:
+            col_data = cols_lower[chave]
+            break
+    if col_data is None:
+        for c in df.columns:
+            if "data" in str(c).lower():
+                col_data = c
+                break
+    if col_data is None:
+        return df
+
+    datas_parseadas = pd.to_datetime(df[col_data], errors="coerce").dt.date
+    mascara_valida = datas_parseadas.notna()
+    if not mascara_valida.any():
+        return df
+
+    mascara_periodo = mascara_valida & (datas_parseadas >= dt_ini) & (datas_parseadas <= dt_fim)
+    return df[mascara_periodo].copy()
+
+
 # ===================== LANDING PAGE + LOGIN =====================
 @st.dialog("Solicitar implantação")
 def dialog_solicitar_implantacao():
@@ -1005,7 +1054,7 @@ def _exibir_relatorio_padrao(
     emp_sis, emp_obr, obr_lbl = _resolver_contexto_relatorio(obra_alvo_id)
     st.dataframe(df, use_container_width=True, hide_index=True)
     csv_bytes = gerar_csv_com_cabecalho(titulo, emp_sis, emp_obr, obr_lbl, df)
-    st.download_button("Baixar Relatório CSV", csv_bytes, file_name=nome_arquivo_csv, mime="text/csv")
+    st.download_button("Baixar Relatório CSV", csv_bytes, file_name=nome_arquivo_csv, mime="text/csv", key=chave_exp)
 
     with st.expander("Visualizar Relatório Padrão Corporativo (Impressão / PDF)", expanded=False):
         html_doc = montar_html_relatorio_executivo(
@@ -1321,13 +1370,7 @@ elif pagina == "Materiais e Estoque":
         movs = listar_movimentacoes_materiais(obra_filtro_id, dt_ini.isoformat(), dt_fim.isoformat(), tipo_f, empresa_id=empresa_ativa_id)
         if movs:
             df_m = pd.DataFrame(movs)
-            qtd_soma = float(pd.to_numeric(df_m["Quantidade"], errors="coerce").fillna(0).sum())
-            val_soma = float(
-                (
-                    pd.to_numeric(df_m["Quantidade"], errors="coerce").fillna(0)
-                    * pd.to_numeric(df_m["Valor_Unitario"], errors="coerce").fillna(0)
-                ).sum()
-            )
+            qtd_soma, val_soma = _resumo_movimentacoes_seguro(df_m)
             _exibir_relatorio_padrao(
                 titulo="Relatório de Movimentação de Materiais",
                 df=df_m,
@@ -1335,9 +1378,10 @@ elif pagina == "Materiais e Estoque":
                 resumo_cards=[
                     {"valor": str(len(df_m)), "label": "Registros", "sub": tipo_f},
                     {"valor": f"{qtd_soma:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."), "label": "Qtd. Movimentada", "sub": "Período"},
-                    {"valor": formatar_brl(val_soma), "label": "Valor Movimentado", "sub": "Qtd × Unit."},
+                    {"valor": formatar_brl(val_soma), "label": "Valor Movimentado", "sub": "Total / Qtd × Unit."},
                 ],
                 subtitulo_extra=f"Período: {dt_ini.strftime('%d/%m/%Y')} a {dt_fim.strftime('%d/%m/%Y')}",
+                chave_exp="exp_rel_mat_aba5",
             )
         else:
             st.info("Nenhuma movimentação encontrada no período selecionado.")
@@ -1423,6 +1467,7 @@ elif pagina == "Custos e Patrimônio":
                     formatar_brl(fin["total_entradas_geral"]),
                 ],
                 obra_alvo_id=obra_fin_id,
+                chave_exp="exp_fin_cons",
             )
 
             df_chart = pd.DataFrame([
@@ -1466,6 +1511,7 @@ elif pagina == "Custos e Patrimônio":
                     {"valor": formatar_brl(fin["materiais_atual"]), "label": "Valor Total", "sub": "Estoque Atual"},
                 ],
                 obra_alvo_id=obra_fin_id,
+                chave_exp="exp_fin_mat",
             )
         else:
             st.info("Nenhum material cadastrado.")
@@ -1490,6 +1536,7 @@ elif pagina == "Custos e Patrimônio":
                     {"valor": formatar_brl(fin["epis_atual"]), "label": "Valor Total", "sub": "Estoque Atual"},
                 ],
                 obra_alvo_id=obra_fin_id,
+                chave_exp="exp_fin_epi",
             )
         else:
             st.info("Nenhum EPI cadastrado.")
@@ -1514,6 +1561,7 @@ elif pagina == "Custos e Patrimônio":
                     {"valor": formatar_brl(fin["equipamentos_atual"]), "label": "Valor Patrimonial", "sub": "Total"},
                 ],
                 obra_alvo_id=obra_fin_id,
+                chave_exp="exp_fin_eqp",
             )
         else:
             st.info("Nenhum equipamento cadastrado.")
@@ -1657,13 +1705,7 @@ elif pagina == "Controle de EPIs":
         movs_epi = listar_movimentacoes_epi(obra_filtro_id, edt_ini.isoformat(), edt_fim.isoformat(), etipo, empresa_id=empresa_ativa_id)
         if movs_epi:
             df_epi = pd.DataFrame(movs_epi)
-            qtd_epi_soma = float(pd.to_numeric(df_epi["Quantidade"], errors="coerce").fillna(0).sum())
-            val_epi_soma = float(
-                (
-                    pd.to_numeric(df_epi["Quantidade"], errors="coerce").fillna(0)
-                    * pd.to_numeric(df_epi["Valor_Unitario"], errors="coerce").fillna(0)
-                ).sum()
-            )
+            qtd_epi_soma, val_epi_soma = _resumo_movimentacoes_seguro(df_epi)
             _exibir_relatorio_padrao(
                 titulo="Relatório de Entradas e Saídas de EPIs",
                 df=df_epi,
@@ -1671,9 +1713,10 @@ elif pagina == "Controle de EPIs":
                 resumo_cards=[
                     {"valor": str(len(df_epi)), "label": "Registros", "sub": etipo},
                     {"valor": str(int(qtd_epi_soma)), "label": "Unidades", "sub": "Período"},
-                    {"valor": formatar_brl(val_epi_soma), "label": "Valor Total", "sub": "Qtd × Unit."},
+                    {"valor": formatar_brl(val_epi_soma), "label": "Valor Total", "sub": "Total / Qtd × Unit."},
                 ],
                 subtitulo_extra=f"Período: {edt_ini.strftime('%d/%m/%Y')} a {edt_fim.strftime('%d/%m/%Y')}",
+                chave_exp="exp_rel_epi_aba4",
             )
         else:
             st.info("Nenhuma movimentação de EPI encontrada no período.")
@@ -1791,7 +1834,7 @@ elif pagina == "Equipamentos e Ferramentas":
             em_uso = listar_movimentacoes_equipamentos(obra_filtro_id, status="EM USO", empresa_id=empresa_ativa_id)
             if em_uso:
                 op_dev = {
-                    f"#{m['id']} | {m['equipamento_nome']} (x{m['quantidade']}) — {m['colaborador_nome']} ({m['data_entrega'][:10]})": m["id"]
+                    f"#{m['id']} | {m['equipamento_nome']} (x{m['quantidade']}) — {m['colaborador_nome']} ({str(m['data_entrega'])[:10]})": m["id"]
                     for m in em_uso
                 }
                 with st.form("form_dev_eq"):
@@ -1809,20 +1852,30 @@ elif pagina == "Equipamentos e Ferramentas":
 
     with q4:
         st.subheader("Histórico de Entregas e Devoluções")
-        st_f = st.selectbox("Status", ["TODOS", "EM USO", "DEVOLVIDO"])
+        hf1, hf2, hf3 = st.columns(3)
+        hdt_ini = hf1.date_input("Data Inicial", value=date.today() - timedelta(days=30), key="eq_dt_ini")
+        hdt_fim = hf2.date_input("Data Final", value=date.today(), key="eq_dt_fim")
+        st_f = hf3.selectbox("Status", ["TODOS", "EM USO", "DEVOLVIDO"], key="eq_status_f")
+
         hist_eq = listar_movimentacoes_equipamentos(obra_filtro_id, status=st_f, empresa_id=empresa_ativa_id)
         if hist_eq:
-            df_heq = pd.DataFrame(hist_eq)
-            _exibir_relatorio_padrao(
-                titulo="Histórico de Equipamentos e Ferramentas",
-                df=df_heq,
-                nome_arquivo_csv="historico_equipamentos.csv",
-                resumo_cards=[
-                    {"valor": str(len(df_heq)), "label": "Movimentações", "sub": st_f},
-                    {"valor": str(int(pd.to_numeric(df_heq["quantidade"], errors="coerce").fillna(0).sum())), "label": "Unidades", "sub": "Total"},
-                ],
-                subtitulo_extra=f"Status: {st_f}",
-            )
+            df_heq_base = pd.DataFrame(hist_eq)
+            df_heq = _filtrar_df_por_data(df_heq_base, hdt_ini, hdt_fim)
+            if not df_heq.empty:
+                qtd_heq_soma, _ = _resumo_movimentacoes_seguro(df_heq)
+                _exibir_relatorio_padrao(
+                    titulo="Histórico de Equipamentos e Ferramentas",
+                    df=df_heq,
+                    nome_arquivo_csv="historico_equipamentos.csv",
+                    resumo_cards=[
+                        {"valor": str(len(df_heq)), "label": "Movimentações", "sub": st_f},
+                        {"valor": str(int(qtd_heq_soma)), "label": "Unidades", "sub": "Período"},
+                    ],
+                    subtitulo_extra=f"Status: {st_f} • Período: {hdt_ini.strftime('%d/%m/%Y')} a {hdt_fim.strftime('%d/%m/%Y')}",
+                    chave_exp="exp_rel_eq_q4",
+                )
+            else:
+                st.info("Nenhuma movimentação encontrada para o status e período selecionados.")
         else:
             st.info("Nenhuma movimentação registrada.")
 
