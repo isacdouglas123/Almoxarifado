@@ -1,1003 +1,195 @@
-import hashlib
-from datetime import date, datetime, timedelta
-from conexao import conectar
+from datetime import datetime
+from sqlalchemy import Column, Integer, String, Float, Boolean, DateTime, ForeignKey, Text
+from sqlalchemy.orm import relationship
+from conexao import Base
 
 
-def gerar_hash_senha(senha: str) -> str:
-    return hashlib.sha256(senha.encode("utf-8")).hexdigest()
+class Empresa(Base):
+    __tablename__ = "empresas"
+
+    id = Column(Integer, primary_key=True, index=True)
+    nome = Column(String(150), nullable=False)
+    cnpj = Column(String(30), nullable=True)
+    plano = Column(String(50), default="Pro")
+    email_contato = Column(String(150), nullable=True)
+    ativa = Column(Boolean, default=True)
+    criado_em = Column(DateTime, default=datetime.now)
 
 
-def limpar_cache_dados() -> None:
-    try:
-        import streamlit as st
+class Obra(Base):
+    __tablename__ = "obras"
 
-        st.cache_data.clear()
-    except Exception:
-        pass
-
-
-def _cache_leitura(func):
-    try:
-        import streamlit as st
-
-        return st.cache_data(ttl=120, show_spinner=False)(func)
-    except Exception:
-        return func
+    id = Column(Integer, primary_key=True, index=True)
+    empresa_id = Column(Integer, ForeignKey("empresas.id"), nullable=False)
+    codigo = Column(String(50), nullable=False)
+    nome = Column(String(150), nullable=False)
+    cliente = Column(String(150), nullable=True)
+    cidade_uf = Column(String(100), nullable=True)
+    ativa = Column(Boolean, default=True)
+    criado_em = Column(DateTime, default=datetime.now)
 
 
-# ==============================================================================
-# EMPRESAS (MULTI-TENANT / SUPER ADMIN)
-# ==============================================================================
-def criar_empresa(nome: str, cnpj: str = "", plano: str = "PROFISSIONAL", email_contato: str = "") -> int:
-    if not nome or not nome.strip():
-        raise ValueError("O nome da empresa é obrigatório.")
-    conn = conectar()
-    cur = conn.cursor()
-    cur.execute(
-        "INSERT INTO empresas (nome, cnpj, email_contato, plano, ativa) VALUES (?, ?, ?, ?, 1)",
-        (nome.strip(), cnpj.strip(), email_contato.strip(), plano),
-    )
-    emp_id = cur.lastrowid
-    conn.commit()
-    conn.close()
-    limpar_cache_dados()
-    return emp_id
+class Usuario(Base):
+    __tablename__ = "usuarios"
+
+    id = Column(Integer, primary_key=True, index=True)
+    empresa_id = Column(Integer, ForeignKey("empresas.id"), nullable=True)
+    obra_id = Column(Integer, ForeignKey("obras.id"), nullable=True)
+    nome = Column(String(150), nullable=False)
+    login = Column(String(80), unique=True, nullable=False, index=True)
+    senha = Column(String(120), nullable=False)
+    perfil = Column(String(30), nullable=False)  # super_admin, master, obra
+    ativo = Column(Boolean, default=True)
+    criado_em = Column(DateTime, default=datetime.now)
 
 
-@_cache_leitura
-def listar_empresas():
-    conn = conectar()
-    rows = conn.execute(
-        """
-        SELECT e.*,
-               (SELECT COUNT(*) FROM obras o WHERE o.empresa_id = e.id) AS total_obras,
-               (SELECT COUNT(*) FROM usuarios u WHERE u.empresa_id = e.id) AS total_usuarios
-        FROM empresas e
-        ORDER BY e.id DESC
-        """
-    ).fetchall()
-    conn.close()
-    return [dict(r) for r in rows]
+class Colaborador(Base):
+    __tablename__ = "colaboradores"
+
+    id = Column(Integer, primary_key=True, index=True)
+    empresa_id = Column(Integer, ForeignKey("empresas.id"), nullable=False)
+    obra_id = Column(Integer, ForeignKey("obras.id"), nullable=False)
+    matricula = Column(String(50), nullable=False)
+    nome = Column(String(150), nullable=False)
+    funcao = Column(String(100), nullable=True)
+    ativo = Column(Boolean, default=True)
 
 
-def alternar_status_empresa(empresa_id: int, ativa: bool) -> None:
-    conn = conectar()
-    conn.execute("UPDATE empresas SET ativa = ? WHERE id = ?", (1 if ativa else 0, empresa_id))
-    conn.commit()
-    conn.close()
-    limpar_cache_dados()
+class Material(Base):
+    __tablename__ = "materiais"
+
+    id = Column(Integer, primary_key=True, index=True)
+    empresa_id = Column(Integer, ForeignKey("empresas.id"), nullable=False)
+    obra_id = Column(Integer, ForeignKey("obras.id"), nullable=False)
+    codigo = Column(String(50), nullable=False)
+    nome = Column(String(150), nullable=False)
+    unidade = Column(String(20), default="UN")
+    estoque_atual = Column(Float, default=0.0)
+    estoque_minimo = Column(Float, default=0.0)
+    valor_unitario = Column(Float, default=0.0)
 
 
-def excluir_empresa(empresa_id: int) -> None:
-    conn = conectar()
-    cur = conn.cursor()
-    obras_ids = [r[0] for r in cur.execute("SELECT id FROM obras WHERE empresa_id = ?", (empresa_id,)).fetchall()]
-    for oid in obras_ids:
-        cur.execute("DELETE FROM movimentacoes_materiais WHERE obra_id = ?", (oid,))
-        cur.execute("DELETE FROM materiais WHERE obra_id = ?", (oid,))
-        cur.execute("DELETE FROM entregas_epi WHERE obra_id = ?", (oid,))
-        cur.execute("DELETE FROM movimentacoes_epi WHERE obra_id = ?", (oid,))
-        cur.execute("DELETE FROM funcao_epi WHERE obra_id = ?", (oid,))
-        cur.execute("DELETE FROM epis WHERE obra_id = ?", (oid,))
-        cur.execute("DELETE FROM movimentacoes_equipamentos WHERE obra_id = ?", (oid,))
-        cur.execute("DELETE FROM equipamentos WHERE obra_id = ?", (oid,))
-        cur.execute("DELETE FROM colaboradores WHERE obra_id = ?", (oid,))
-    cur.execute("DELETE FROM obras WHERE empresa_id = ?", (empresa_id,))
-    cur.execute("DELETE FROM usuarios WHERE empresa_id = ?", (empresa_id,))
-    cur.execute("DELETE FROM empresas WHERE id = ?", (empresa_id,))
-    conn.commit()
-    conn.close()
-    limpar_cache_dados()
+class MovimentacaoMaterial(Base):
+    __tablename__ = "movimentacoes_materiais"
+
+    id = Column(Integer, primary_key=True, index=True)
+    empresa_id = Column(Integer, ForeignKey("empresas.id"), nullable=False)
+    obra_id = Column(Integer, ForeignKey("obras.id"), nullable=False)
+    material_id = Column(Integer, ForeignKey("materiais.id"), nullable=False)
+    tipo = Column(String(20), nullable=False)  # ENTRADA / SAIDA
+    quantidade = Column(Float, nullable=False)
+    valor_unitario = Column(Float, default=0.0)
+    responsavel = Column(String(120), nullable=True)
+    observacao = Column(String(255), nullable=True)
+    data_hora = Column(DateTime, default=datetime.now)
 
 
-# ==============================================================================
-# OBRAS E USUÁRIOS
-# ==============================================================================
-def criar_obra(empresa_id: int, codigo: str, nome: str, cliente: str = "", cidade: str = "") -> int:
-    if not empresa_id:
-        raise ValueError("Selecione uma empresa válida.")
-    if not codigo.strip() or not nome.strip():
-        raise ValueError("Código e nome da obra são obrigatórios.")
-    conn = conectar()
-    cur = conn.cursor()
-    cur.execute(
-        """
-        INSERT INTO obras (empresa_id, codigo, nome, cliente, cidade, status)
-        VALUES (?, ?, ?, ?, ?, 'ATIVA')
-        """,
-        (empresa_id, codigo.strip().upper(), nome.strip(), cliente.strip(), cidade.strip()),
-    )
-    obra_id = cur.lastrowid
-    conn.commit()
-    conn.close()
-    limpar_cache_dados()
-    return obra_id
+class EPI(Base):
+    __tablename__ = "epis"
+
+    id = Column(Integer, primary_key=True, index=True)
+    empresa_id = Column(Integer, ForeignKey("empresas.id"), nullable=False)
+    obra_id = Column(Integer, ForeignKey("obras.id"), nullable=False)
+    codigo = Column(String(50), nullable=False)
+    nome = Column(String(150), nullable=False)
+    ca = Column(String(50), nullable=True)
+    validade_ca = Column(String(30), nullable=True)
+    estoque_atual = Column(Integer, default=0)
+    estoque_minimo = Column(Integer, default=0)
+    valor_unitario = Column(Float, default=0.0)
 
 
-@_cache_leitura
-def listar_obras(empresa_id: int | None = None):
-    conn = conectar()
-    if empresa_id is not None:
-        rows = conn.execute(
-            "SELECT * FROM obras WHERE empresa_id = ? AND status = 'ATIVA' ORDER BY nome",
-            (empresa_id,),
-        ).fetchall()
-    else:
-        rows = conn.execute("SELECT * FROM obras WHERE status = 'ATIVA' ORDER BY nome").fetchall()
-    conn.close()
-    return [dict(r) for r in rows]
+class EntregaEPI(Base):
+    __tablename__ = "entregas_epis"
+
+    id = Column(Integer, primary_key=True, index=True)
+    empresa_id = Column(Integer, ForeignKey("empresas.id"), nullable=False)
+    obra_id = Column(Integer, ForeignKey("obras.id"), nullable=False)
+    epi_id = Column(Integer, ForeignKey("epis.id"), nullable=False)
+    colaborador_id = Column(Integer, ForeignKey("colaboradores.id"), nullable=False)
+    quantidade = Column(Integer, default=1)
+    responsavel_entrega = Column(String(120), nullable=True)
+    observacao = Column(String(255), nullable=True)
+    data_hora = Column(DateTime, default=datetime.now)
 
 
-def excluir_obra(obra_id: int) -> None:
-    conn = conectar()
-    cur = conn.cursor()
-    cur.execute("DELETE FROM movimentacoes_materiais WHERE obra_id = ?", (obra_id,))
-    cur.execute("DELETE FROM materiais WHERE obra_id = ?", (obra_id,))
-    cur.execute("DELETE FROM entregas_epi WHERE obra_id = ?", (obra_id,))
-    cur.execute("DELETE FROM movimentacoes_epi WHERE obra_id = ?", (obra_id,))
-    cur.execute("DELETE FROM funcao_epi WHERE obra_id = ?", (obra_id,))
-    cur.execute("DELETE FROM epis WHERE obra_id = ?", (obra_id,))
-    cur.execute("DELETE FROM movimentacoes_equipamentos WHERE obra_id = ?", (obra_id,))
-    cur.execute("DELETE FROM equipamentos WHERE obra_id = ?", (obra_id,))
-    cur.execute("DELETE FROM colaboradores WHERE obra_id = ?", (obra_id,))
-    cur.execute("DELETE FROM usuarios WHERE obra_id = ?", (obra_id,))
-    cur.execute("DELETE FROM obras WHERE id = ?", (obra_id,))
-    conn.commit()
-    conn.close()
-    limpar_cache_dados()
+class Equipamento(Base):
+    __tablename__ = "equipamentos"
+
+    id = Column(Integer, primary_key=True, index=True)
+    empresa_id = Column(Integer, ForeignKey("empresas.id"), nullable=False)
+    obra_id = Column(Integer, ForeignKey("obras.id"), nullable=False)
+    codigo = Column(String(50), nullable=False)
+    nome = Column(String(150), nullable=False)
+    categoria = Column(String(100), nullable=True)
+    qtd_total = Column(Integer, default=1)
+    qtd_disponivel = Column(Integer, default=1)
+    valor_unitario = Column(Float, default=0.0)
+    # Novos campos solicitados:
+    status_operacional = Column(String(30), default="EM FUNCIONAMENTO")  # EM FUNCIONAMENTO | QUEBRADO
+    tipo_posse = Column(String(20), default="PROPRIO")  # PROPRIO | ALUGADO
+    empresa_locadora = Column(String(120), nullable=True)
 
 
-def criar_usuario(
-    nome: str,
-    usuario: str,
-    senha: str,
-    perfil: str,
-    obra_id: int | None = None,
-    empresa_id: int | None = None,
-) -> int:
-    if not nome.strip() or not usuario.strip() or not senha.strip():
-        raise ValueError("Nome, login e senha são obrigatórios.")
-    conn = conectar()
-    cur = conn.cursor()
-    cur.execute(
-        """
-        INSERT INTO usuarios (empresa_id, nome, usuario, senha_hash, perfil, obra_id, ativo)
-        VALUES (?, ?, ?, ?, ?, ?, 1)
-        """,
-        (empresa_id, nome.strip(), usuario.strip().lower(), gerar_hash_senha(senha), perfil, obra_id),
-    )
-    uid = cur.lastrowid
-    conn.commit()
-    conn.close()
-    limpar_cache_dados()
-    return uid
+class CautelaEquipamento(Base):
+    __tablename__ = "cautelas_equipamentos"
+
+    id = Column(Integer, primary_key=True, index=True)
+    empresa_id = Column(Integer, ForeignKey("empresas.id"), nullable=False)
+    obra_id = Column(Integer, ForeignKey("obras.id"), nullable=False)
+    equipamento_id = Column(Integer, ForeignKey("equipamentos.id"), nullable=False)
+    colaborador_id = Column(Integer, ForeignKey("colaboradores.id"), nullable=False)
+    quantidade = Column(Integer, default=1)
+    status = Column(String(30), default="EM USO")  # EM USO | DEVOLVIDO
+    responsavel_entrega = Column(String(120), nullable=True)
+    responsavel_devolucao = Column(String(120), nullable=True)
+    observacao = Column(String(255), nullable=True)
+    data_entrega = Column(DateTime, default=datetime.now)
+    data_devolucao = Column(DateTime, nullable=True)
 
 
-def autenticar_usuario(usuario: str, senha: str) -> dict | None:
-    if not usuario or not senha:
-        return None
-    conn = conectar()
-    row = conn.execute(
-        """
-        SELECT u.*, e.nome AS empresa_nome, e.ativa AS empresa_ativa, o.nome AS obra_nome
-        FROM usuarios u
-        LEFT JOIN empresas e ON u.empresa_id = e.id
-        LEFT JOIN obras o ON u.obra_id = o.id
-        WHERE u.usuario = ? AND u.senha_hash = ?
-        """,
-        (usuario.strip().lower(), gerar_hash_senha(senha)),
-    ).fetchone()
-    conn.close()
-    if not row:
-        return None
-    user_dict = dict(row)
-    if user_dict.get("ativo") == 0:
-        raise ValueError("Este usuário está desativado.")
-    if user_dict.get("perfil") != "super_admin" and user_dict.get("empresa_ativa") == 0:
-        raise ValueError("O acesso desta empresa está bloqueado. Contate o administrador.")
-    return user_dict
+class HistoricoAuditoria(Base):
+    """Log imutável de criação e exclusão de Obras e Usuários (visível para dev e master)."""
+    __tablename__ = "historico_auditoria"
+
+    id = Column(Integer, primary_key=True, index=True)
+    empresa_id = Column(Integer, nullable=True)
+    empresa_nome = Column(String(150), nullable=True)
+    data_hora = Column(DateTime, default=datetime.now)
+    ator_id = Column(Integer, nullable=True)
+    ator_nome = Column(String(150), nullable=False)
+    ator_perfil = Column(String(30), nullable=False)
+    entidade = Column(String(30), nullable=False)  # OBRA | USUARIO | EMPRESA
+    acao = Column(String(30), nullable=False)      # CRIACAO | EXCLUSAO
+    alvo_identificador = Column(String(100), nullable=True)
+    alvo_nome = Column(String(150), nullable=False)
+    detalhes = Column(Text, nullable=True)
 
 
-@_cache_leitura
-def listar_usuarios(empresa_id: int | None = None):
-    conn = conectar()
-    query = """
-        SELECT u.id, COALESCE(e.nome, 'Plataforma Global') AS empresa_nome,
-               u.nome, u.usuario, u.perfil, u.ativo,
-               COALESCE(o.nome, 'Todas as Obras') AS obra_nome
-        FROM usuarios u
-        LEFT JOIN empresas e ON u.empresa_id = e.id
-        LEFT JOIN obras o ON u.obra_id = o.id
-    """
-    params = []
-    if empresa_id is not None:
-        query += " WHERE u.empresa_id = ?"
-        params.append(empresa_id)
-    query += " ORDER BY u.nome"
-    rows = conn.execute(query, params).fetchall()
-    conn.close()
-    return [dict(r) for r in rows]
-
-
-def excluir_usuario(usuario_id: int, usuario_logado_id: int) -> None:
-    if usuario_id == usuario_logado_id:
-        raise ValueError("Você não pode excluir seu próprio usuário logado.")
-    conn = conectar()
-    conn.execute("DELETE FROM usuarios WHERE id = ?", (usuario_id,))
-    conn.commit()
-    conn.close()
-    limpar_cache_dados()
-
-
-# ==============================================================================
-# COLABORADORES
-# ==============================================================================
-def cadastrar_colaborador(obra_id: int, matricula: str, nome: str, funcao: str) -> int:
-    if not obra_id:
-        raise ValueError("Selecione uma obra.")
-    if not matricula.strip() or not nome.strip() or not funcao.strip():
-        raise ValueError("Matrícula, nome e função são obrigatórios.")
-    conn = conectar()
-    cur = conn.cursor()
-    cur.execute(
-        """
-        INSERT INTO colaboradores (obra_id, matricula, nome, funcao, ativo)
-        VALUES (?, ?, ?, ?, 1)
-        """,
-        (obra_id, matricula.strip().upper(), nome.strip(), funcao.strip()),
-    )
-    cid = cur.lastrowid
-    conn.commit()
-    conn.close()
-    limpar_cache_dados()
-    return cid
-
-
-@_cache_leitura
-def listar_colaboradores(obra_id: int | None = None, empresa_id: int | None = None):
-    conn = conectar()
-    query = """
-        SELECT c.*, o.nome AS obra_nome
-        FROM colaboradores c
-        JOIN obras o ON c.obra_id = o.id
-        WHERE c.ativo = 1
-    """
-    params = []
-    if empresa_id is not None:
-        query += " AND o.empresa_id = ?"
-        params.append(empresa_id)
-    if obra_id is not None:
-        query += " AND c.obra_id = ?"
-        params.append(obra_id)
-    query += " ORDER BY o.nome, c.nome"
-    rows = conn.execute(query, params).fetchall()
-    conn.close()
-    return [dict(r) for r in rows]
-
-
-# ==============================================================================
-# MATERIAIS E ALMOXARIFADO
-# ==============================================================================
-def cadastrar_material(
-    obra_id: int,
-    codigo: str,
-    nome: str,
-    categoria: str,
-    unidade: str,
-    quantidade_inicial: float,
-    estoque_minimo: float,
-    valor_unitario: float,
-    responsavel: str = "Sistema",
-) -> int:
-    if not obra_id:
-        raise ValueError("Selecione uma obra.")
-    if not codigo.strip() or not nome.strip():
-        raise ValueError("Código e nome do material são obrigatórios.")
-    conn = conectar()
-    cur = conn.cursor()
-    cur.execute(
-        """
-        INSERT INTO materiais (obra_id, codigo, nome, categoria, unidade, quantidade_atual, estoque_minimo, valor_unitario)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (obra_id, codigo.strip().upper(), nome.strip(), categoria.strip(), unidade.strip().upper(), quantidade_inicial, estoque_minimo, valor_unitario),
-    )
-    mat_id = cur.lastrowid
-    if quantidade_inicial > 0:
-        cur.execute(
-            """
-            INSERT INTO movimentacoes_materiais (obra_id, material_id, tipo, quantidade, valor_unitario, quantidade_anterior, quantidade_nova, responsavel, observacao)
-            VALUES (?, ?, 'ENTRADA', ?, ?, 0, ?, ?, 'Saldo inicial cadastrado')
-            """,
-            (obra_id, mat_id, quantidade_inicial, valor_unitario, quantidade_inicial, responsavel),
-        )
-    conn.commit()
-    conn.close()
-    limpar_cache_dados()
-    return mat_id
-
-
-def excluir_material(material_id: int, obra_id_restrito: int | None = None) -> None:
-    conn = conectar()
-    cur = conn.cursor()
-    if obra_id_restrito is not None:
-        mat = cur.execute("SELECT id FROM materiais WHERE id = ? AND obra_id = ?", (material_id, obra_id_restrito)).fetchone()
-        if not mat:
-            conn.close()
-            raise ValueError("Sem permissão para excluir material de outra obra.")
-    cur.execute("DELETE FROM movimentacoes_materiais WHERE material_id = ?", (material_id,))
-    cur.execute("DELETE FROM materiais WHERE id = ?", (material_id,))
-    conn.commit()
-    conn.close()
-    limpar_cache_dados()
-
-
-def movimentar_material(
-    obra_id: int,
-    material_id: int,
-    tipo: str,
-    quantidade: float,
-    responsavel: str = "",
-    observacao: str = "",
-    valor_unitario: float | None = None,
-) -> None:
-    conn = conectar()
-    cur = conn.cursor()
-    mat = cur.execute("SELECT * FROM materiais WHERE id = ? AND obra_id = ?", (material_id, obra_id)).fetchone()
-    if not mat:
-        conn.close()
-        raise ValueError("Material não encontrado nesta obra.")
-
-    qtd_ant = float(mat["quantidade_atual"])
-    v_unit = float(valor_unitario) if (valor_unitario is not None and valor_unitario > 0) else float(mat["valor_unitario"])
-
-    if tipo == "ENTRADA":
-        qtd_nova = qtd_ant + quantidade
-        cur.execute(
-            "UPDATE materiais SET quantidade_atual = ?, valor_unitario = ? WHERE id = ?",
-            (qtd_nova, v_unit, material_id),
-        )
-    elif tipo == "SAIDA":
-        if quantidade > qtd_ant:
-            conn.close()
-            raise ValueError(f"Saldo insuficiente ({qtd_ant} {mat['unidade']}).")
-        qtd_nova = qtd_ant - quantidade
-        cur.execute("UPDATE materiais SET quantidade_atual = ? WHERE id = ?", (qtd_nova, material_id))
-    else:
-        qtd_nova = quantidade
-        cur.execute("UPDATE materiais SET quantidade_atual = ? WHERE id = ?", (qtd_nova, material_id))
-
-    cur.execute(
-        """
-        INSERT INTO movimentacoes_materiais (obra_id, material_id, tipo, quantidade, valor_unitario, quantidade_anterior, quantidade_nova, responsavel, observacao)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (obra_id, material_id, tipo, quantidade, v_unit, qtd_ant, qtd_nova, responsavel, observacao),
-    )
-    conn.commit()
-    conn.close()
-    limpar_cache_dados()
-
-
-def ajustar_estoque_material(
-    obra_id: int,
-    material_id: int,
-    quantidade_real: float,
-    responsavel: str,
-    motivo: str,
-) -> None:
-    if not motivo or not motivo.strip():
-        raise ValueError("Informe o motivo do ajuste de inventário.")
-    movimentar_material(
-        obra_id=obra_id,
-        material_id=material_id,
-        tipo="AJUSTE",
-        quantidade=quantidade_real,
-        responsavel=responsavel,
-        observacao=f"Ajuste de inventário: {motivo.strip()}",
-    )
-
-
-@_cache_leitura
-def listar_materiais(obra_id: int | None = None, empresa_id: int | None = None):
-    conn = conectar()
-    query = """
-        SELECT m.*, o.nome AS obra_nome, (m.quantidade_atual * m.valor_unitario) AS valor_total
-        FROM materiais m
-        JOIN obras o ON m.obra_id = o.id
-        WHERE 1=1
-    """
-    params = []
-    if empresa_id is not None:
-        query += " AND o.empresa_id = ?"
-        params.append(empresa_id)
-    if obra_id is not None:
-        query += " AND m.obra_id = ?"
-        params.append(obra_id)
-    query += " ORDER BY o.nome, m.nome"
-    rows = conn.execute(query, params).fetchall()
-    conn.close()
-    return [dict(r) for r in rows]
-
-
-@_cache_leitura
-def listar_movimentacoes_materiais(
-    obra_id: int | None = None,
-    data_ini: str | None = None,
-    data_fim: str | None = None,
-    tipo: str = "TODOS",
-    empresa_id: int | None = None,
+def registrar_auditoria(
+    db,
+    empresa_id,
+    empresa_nome,
+    ator_id,
+    ator_nome,
+    ator_perfil,
+    entidade,
+    acao,
+    alvo_identificador,
+    alvo_nome,
+    detalhes="",
 ):
-    conn = conectar()
-    query = """
-        SELECT mm.data_movimentacao AS Data, o.nome AS Obra, m.codigo AS Codigo, m.nome AS Material,
-               mm.tipo AS Tipo, mm.quantidade AS Quantidade, mm.valor_unitario AS Valor_Unitario,
-               mm.quantidade_anterior AS Saldo_Anterior, mm.quantidade_nova AS Saldo_Novo,
-               mm.responsavel AS Responsavel, mm.observacao AS Observacao
-        FROM movimentacoes_materiais mm
-        JOIN materiais m ON mm.material_id = m.id
-        JOIN obras o ON mm.obra_id = o.id
-        WHERE 1=1
-    """
-    params = []
-    if empresa_id is not None:
-        query += " AND o.empresa_id = ?"
-        params.append(empresa_id)
-    if obra_id is not None:
-        query += " AND mm.obra_id = ?"
-        params.append(obra_id)
-    if data_ini:
-        query += " AND date(mm.data_movimentacao) >= date(?)"
-        params.append(data_ini)
-    if data_fim:
-        query += " AND date(mm.data_movimentacao) <= date(?)"
-        params.append(data_fim)
-    if tipo and tipo != "TODOS":
-        query += " AND mm.tipo = ?"
-        params.append(tipo)
-    query += " ORDER BY mm.id DESC"
-    rows = conn.execute(query, params).fetchall()
-    conn.close()
-    return [dict(r) for r in rows]
-
-
-# ==============================================================================
-# EPIS E CONTROLE DE CA
-# ==============================================================================
-def cadastrar_epi(
-    obra_id: int,
-    codigo: str,
-    nome: str,
-    ca: str,
-    validade_dias: int,
-    quantidade_inicial: int,
-    estoque_minimo: int,
-    valor_unitario: float,
-    responsavel: str = "Sistema",
-) -> int:
-    if not obra_id:
-        raise ValueError("Selecione uma obra.")
-    if not codigo.strip() or not nome.strip():
-        raise ValueError("Código e nome do EPI são obrigatórios.")
-    conn = conectar()
-    cur = conn.cursor()
-    cur.execute(
-        """
-        INSERT INTO epis (obra_id, codigo, nome, ca, validade_dias, quantidade_atual, estoque_minimo, valor_unitario)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (obra_id, codigo.strip().upper(), nome.strip(), ca.strip(), validade_dias, quantidade_inicial, estoque_minimo, valor_unitario),
+    log = HistoricoAuditoria(
+        empresa_id=empresa_id,
+        empresa_nome=empresa_nome or "Plataforma Global",
+        data_hora=datetime.now(),
+        ator_id=ator_id,
+        ator_nome=ator_nome,
+        ator_perfil=ator_perfil,
+        entidade=entidade,
+        acao=acao,
+        alvo_identificador=alvo_identificador,
+        alvo_nome=alvo_nome,
+        detalhes=detalhes,
     )
-    epi_id = cur.lastrowid
-    if quantidade_inicial > 0:
-        cur.execute(
-            """
-            INSERT INTO movimentacoes_epi (obra_id, epi_id, tipo, quantidade, valor_unitario, responsavel, observacao)
-            VALUES (?, ?, 'ENTRADA', ?, ?, ?, 'Saldo inicial cadastrado')
-            """,
-            (obra_id, epi_id, quantidade_inicial, valor_unitario, responsavel),
-        )
-    conn.commit()
-    conn.close()
-    limpar_cache_dados()
-    return epi_id
-
-
-def entrada_estoque_epi(
-    obra_id: int,
-    epi_id: int,
-    quantidade: int,
-    responsavel: str,
-    observacao: str = "",
-    valor_unitario: float | None = None,
-) -> None:
-    conn = conectar()
-    cur = conn.cursor()
-    epi = cur.execute("SELECT * FROM epis WHERE id = ? AND obra_id = ?", (epi_id, obra_id)).fetchone()
-    if not epi:
-        conn.close()
-        raise ValueError("EPI não encontrado nesta obra.")
-    v_unit = float(valor_unitario) if (valor_unitario is not None and valor_unitario > 0) else float(epi["valor_unitario"])
-    cur.execute(
-        "UPDATE epis SET quantidade_atual = quantidade_atual + ?, valor_unitario = ? WHERE id = ?",
-        (quantidade, v_unit, epi_id),
-    )
-    cur.execute(
-        """
-        INSERT INTO movimentacoes_epi (obra_id, epi_id, tipo, quantidade, valor_unitario, responsavel, observacao)
-        VALUES (?, ?, 'ENTRADA', ?, ?, ?, ?)
-        """,
-        (obra_id, epi_id, quantidade, v_unit, responsavel, observacao),
-    )
-    conn.commit()
-    conn.close()
-    limpar_cache_dados()
-
-
-def vincular_epi_funcao(obra_id: int, funcao: str, epi_id: int) -> None:
-    if not funcao.strip():
-        raise ValueError("Informe a função.")
-    conn = conectar()
-    conn.execute(
-        "INSERT OR IGNORE INTO funcao_epi (obra_id, funcao, epi_id) VALUES (?, ?, ?)",
-        (obra_id, funcao.strip(), epi_id),
-    )
-    conn.commit()
-    conn.close()
-    limpar_cache_dados()
-
-
-def entregar_epi(
-    obra_id: int,
-    colaborador_id: int,
-    epi_id: int,
-    quantidade: int,
-    data_entrega_iso: str,
-    observacao: str = "",
-    responsavel: str = "Almoxarife",
-) -> None:
-    conn = conectar()
-    cur = conn.cursor()
-    epi = cur.execute("SELECT * FROM epis WHERE id = ? AND obra_id = ?", (epi_id, obra_id)).fetchone()
-    if not epi:
-        conn.close()
-        raise ValueError("EPI não encontrado.")
-    if epi["quantidade_atual"] < quantidade:
-        conn.close()
-        raise ValueError(f"Saldo insuficiente de EPI ({epi['quantidade_atual']} un).")
-
-    dt_ent = date.fromisoformat(data_entrega_iso)
-    dt_val = dt_ent + timedelta(days=int(epi["validade_dias"]))
-
-    cur.execute("UPDATE epis SET quantidade_atual = quantidade_atual - ? WHERE id = ?", (quantidade, epi_id))
-    cur.execute(
-        """
-        INSERT INTO entregas_epi (obra_id, colaborador_id, epi_id, quantidade, data_entrega, data_validade, observacao)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-        """,
-        (obra_id, colaborador_id, epi_id, quantidade, dt_ent.isoformat(), dt_val.isoformat(), observacao),
-    )
-    cur.execute(
-        """
-        INSERT INTO movimentacoes_epi (obra_id, epi_id, colaborador_id, tipo, quantidade, valor_unitario, responsavel, observacao)
-        VALUES (?, ?, ?, 'SAIDA', ?, ?, ?, ?)
-        """,
-        (obra_id, epi_id, colaborador_id, quantidade, epi["valor_unitario"], responsavel, observacao),
-    )
-    conn.commit()
-    conn.close()
-    limpar_cache_dados()
-
-
-@_cache_leitura
-def listar_epis(obra_id: int | None = None, empresa_id: int | None = None):
-    conn = conectar()
-    query = """
-        SELECT e.*, o.nome AS obra_nome, (e.quantidade_atual * e.valor_unitario) AS valor_total
-        FROM epis e
-        JOIN obras o ON e.obra_id = o.id
-        WHERE 1=1
-    """
-    params = []
-    if empresa_id is not None:
-        query += " AND o.empresa_id = ?"
-        params.append(empresa_id)
-    if obra_id is not None:
-        query += " AND e.obra_id = ?"
-        params.append(obra_id)
-    query += " ORDER BY o.nome, e.nome"
-    rows = conn.execute(query, params).fetchall()
-    conn.close()
-    return [dict(r) for r in rows]
-
-
-@_cache_leitura
-def listar_movimentacoes_epi(
-    obra_id: int | None = None,
-    data_ini: str | None = None,
-    data_fim: str | None = None,
-    tipo: str = "TODOS",
-    empresa_id: int | None = None,
-):
-    conn = conectar()
-    query = """
-        SELECT me.data_movimentacao AS Data, o.nome AS Obra, e.codigo AS Codigo, e.nome AS EPI,
-               me.tipo AS Tipo, me.quantidade AS Quantidade, me.valor_unitario AS Valor_Unitario,
-               COALESCE(c.nome, '-') AS Colaborador, me.responsavel AS Responsavel, me.observacao AS Observacao
-        FROM movimentacoes_epi me
-        JOIN epis e ON me.epi_id = e.id
-        JOIN obras o ON me.obra_id = o.id
-        LEFT JOIN colaboradores c ON me.colaborador_id = c.id
-        WHERE 1=1
-    """
-    params = []
-    if empresa_id is not None:
-        query += " AND o.empresa_id = ?"
-        params.append(empresa_id)
-    if obra_id is not None:
-        query += " AND me.obra_id = ?"
-        params.append(obra_id)
-    if data_ini:
-        query += " AND date(me.data_movimentacao) >= date(?)"
-        params.append(data_ini)
-    if data_fim:
-        query += " AND date(me.data_movimentacao) <= date(?)"
-        params.append(data_fim)
-    if tipo and tipo != "TODOS":
-        query += " AND me.tipo = ?"
-        params.append(tipo)
-    query += " ORDER BY me.id DESC"
-    rows = conn.execute(query, params).fetchall()
-    conn.close()
-    return [dict(r) for r in rows]
-
-
-# ==============================================================================
-# EQUIPAMENTOS E FERRAMENTAS (CAUTELAS)
-# ==============================================================================
-def cadastrar_equipamento(
-    obra_id: int,
-    codigo: str,
-    nome: str,
-    categoria: str,
-    quantidade_total: int,
-    valor_unitario: float,
-) -> int:
-    if not obra_id:
-        raise ValueError("Selecione uma obra.")
-    if not codigo.strip() or not nome.strip():
-        raise ValueError("Código e nome do equipamento são obrigatórios.")
-    conn = conectar()
-    cur = conn.cursor()
-    cur.execute(
-        """
-        INSERT INTO equipamentos (obra_id, codigo, nome, categoria, quantidade_total, quantidade_disponivel, valor_unitario)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-        """,
-        (obra_id, codigo.strip().upper(), nome.strip(), categoria.strip(), quantidade_total, quantidade_total, valor_unitario),
-    )
-    eq_id = cur.lastrowid
-    conn.commit()
-    conn.close()
-    limpar_cache_dados()
-    return eq_id
-
-
-def atualizar_valor_equipamento(equipamento_id: int, novo_valor: float) -> None:
-    conn = conectar()
-    conn.execute("UPDATE equipamentos SET valor_unitario = ? WHERE id = ?", (novo_valor, equipamento_id))
-    conn.commit()
-    conn.close()
-    limpar_cache_dados()
-
-
-def entregar_equipamento(
-    obra_id: int,
-    equipamento_id: int,
-    colaborador_id: int,
-    quantidade: int,
-    responsavel_entrega: str,
-    observacao: str = "",
-) -> None:
-    conn = conectar()
-    cur = conn.cursor()
-    eq = cur.execute("SELECT * FROM equipamentos WHERE id = ? AND obra_id = ?", (equipamento_id, obra_id)).fetchone()
-    if not eq:
-        conn.close()
-        raise ValueError("Equipamento não encontrado.")
-    if eq["quantidade_disponivel"] < quantidade:
-        conn.close()
-        raise ValueError(f"Apenas {eq['quantidade_disponivel']} unidade(s) disponível(is).")
-
-    cur.execute(
-        "UPDATE equipamentos SET quantidade_disponivel = quantidade_disponivel - ? WHERE id = ?",
-        (quantidade, equipamento_id),
-    )
-    cur.execute(
-        """
-        INSERT INTO movimentacoes_equipamentos (obra_id, equipamento_id, colaborador_id, quantidade, data_entrega, status, responsavel_entrega, observacao)
-        VALUES (?, ?, ?, ?, ?, 'EM USO', ?, ?)
-        """,
-        (obra_id, equipamento_id, colaborador_id, quantidade, datetime.now().strftime("%Y-%m-%d %H:%M"), responsavel_entrega, observacao),
-    )
-    conn.commit()
-    conn.close()
-    limpar_cache_dados()
-
-
-def devolver_equipamento(mov_id: int, responsavel_devolucao: str, observacao_devolucao: str = "") -> None:
-    conn = conectar()
-    cur = conn.cursor()
-    mov = cur.execute("SELECT * FROM movimentacoes_equipamentos WHERE id = ?", (mov_id,)).fetchone()
-    if not mov or mov["status"] == "DEVOLVIDO":
-        conn.close()
-        raise ValueError("Cautela já devolvida ou inválida.")
-
-    obs_final = mov["observacao"] or ""
-    if observacao_devolucao.strip():
-        obs_final = f"{obs_final} | Devolução: {observacao_devolucao.strip()}".strip(" |")
-
-    cur.execute(
-        """
-        UPDATE movimentacoes_equipamentos
-        SET status = 'DEVOLVIDO', data_devolucao = ?, responsavel_devolucao = ?, observacao = ?
-        WHERE id = ?
-        """,
-        (datetime.now().strftime("%Y-%m-%d %H:%M"), responsavel_devolucao, obs_final, mov_id),
-    )
-    cur.execute(
-        "UPDATE equipamentos SET quantidade_disponivel = quantidade_disponivel + ? WHERE id = ?",
-        (mov["quantidade"], mov["equipamento_id"]),
-    )
-    conn.commit()
-    conn.close()
-    limpar_cache_dados()
-
-
-@_cache_leitura
-def listar_equipamentos(obra_id: int | None = None, empresa_id: int | None = None):
-    conn = conectar()
-    query = """
-        SELECT eq.*,
-               o.nome AS obra_nome,
-               (eq.quantidade_total - eq.quantidade_disponivel) AS quantidade_em_uso,
-               (eq.quantidade_total * eq.valor_unitario) AS valor_total
-        FROM equipamentos eq
-        JOIN obras o ON eq.obra_id = o.id
-        WHERE 1=1
-    """
-    params = []
-    if empresa_id is not None:
-        query += " AND o.empresa_id = ?"
-        params.append(empresa_id)
-    if obra_id is not None:
-        query += " AND eq.obra_id = ?"
-        params.append(obra_id)
-    query += " ORDER BY o.nome, eq.nome"
-    rows = conn.execute(query, params).fetchall()
-    conn.close()
-    return [dict(r) for r in rows]
-
-
-@_cache_leitura
-def listar_movimentacoes_equipamentos(
-    obra_id: int | None = None,
-    status: str = "TODOS",
-    empresa_id: int | None = None,
-):
-    conn = conectar()
-    query = """
-        SELECT me.id, o.nome AS obra_nome, eq.codigo AS equipamento_codigo, eq.nome AS equipamento_nome,
-               c.matricula, c.nome AS colaborador_nome, me.quantidade, me.data_entrega,
-               me.data_devolucao, me.status, me.responsavel_entrega, me.responsavel_devolucao, me.observacao
-        FROM movimentacoes_equipamentos me
-        JOIN equipamentos eq ON me.equipamento_id = eq.id
-        JOIN colaboradores c ON me.colaborador_id = c.id
-        JOIN obras o ON me.obra_id = o.id
-        WHERE 1=1
-    """
-    params = []
-    if empresa_id is not None:
-        query += " AND o.empresa_id = ?"
-        params.append(empresa_id)
-    if obra_id is not None:
-        query += " AND me.obra_id = ?"
-        params.append(obra_id)
-    if status and status != "TODOS":
-        query += " AND me.status = ?"
-        params.append(status)
-    query += " ORDER BY me.id DESC"
-    rows = conn.execute(query, params).fetchall()
-    conn.close()
-    return [dict(r) for r in rows]
-
-
-# ==============================================================================
-# ALERTAS E RESUMO FINANCEIRO / CUSTOS E PATRIMÔNIO
-# ==============================================================================
-@_cache_leitura
-def obter_alertas(obra_id: int | None = None, empresa_id: int | None = None) -> dict:
-    conn = conectar()
-    filtro = "WHERE 1=1"
-    params = []
-    if empresa_id is not None:
-        filtro += " AND o.empresa_id = ?"
-        params.append(empresa_id)
-    if obra_id is not None:
-        filtro += " AND o.id = ?"
-        params.append(obra_id)
-
-    mat_crit = conn.execute(
-        f"""
-        SELECT o.nome AS Obra, m.codigo AS Codigo, m.nome AS Material,
-               m.quantidade_atual AS Atual, m.estoque_minimo AS Minimo, m.unidade AS Unidade
-        FROM materiais m
-        JOIN obras o ON m.obra_id = o.id
-        {filtro} AND m.quantidade_atual <= m.estoque_minimo
-        ORDER BY o.nome, m.nome
-        """,
-        params,
-    ).fetchall()
-
-    hoje = date.today().isoformat()
-    limite_7d = (date.today() + timedelta(days=7)).isoformat()
-
-    epis_venc = conn.execute(
-        f"""
-        SELECT o.nome AS Obra, c.matricula AS Matricula, c.nome AS Colaborador,
-               e.nome AS EPI, e.ca AS CA, ent.data_validade AS Validade, 'VENCIDO' AS Status
-        FROM entregas_epi ent
-        JOIN colaboradores c ON ent.colaborador_id = c.id
-        JOIN epis e ON ent.epi_id = e.id
-        JOIN obras o ON ent.obra_id = o.id
-        {filtro} AND date(ent.data_validade) < date(?)
-        ORDER BY ent.data_validade ASC
-        """,
-        params + [hoje],
-    ).fetchall()
-
-    epis_avencer = conn.execute(
-        f"""
-        SELECT o.nome AS Obra, c.matricula AS Matricula, c.nome AS Colaborador,
-               e.nome AS EPI, e.ca AS CA, ent.data_validade AS Validade, 'A VENCER (7D)' AS Status
-        FROM entregas_epi ent
-        JOIN colaboradores c ON ent.colaborador_id = c.id
-        JOIN epis e ON ent.epi_id = e.id
-        JOIN obras o ON ent.obra_id = o.id
-        {filtro} AND date(ent.data_validade) >= date(?) AND date(ent.data_validade) <= date(?)
-        ORDER BY ent.data_validade ASC
-        """,
-        params + [hoje, limite_7d],
-    ).fetchall()
-
-    sem_epi = conn.execute(
-        f"""
-        SELECT o.nome AS Obra, c.matricula AS Matricula, c.nome AS Colaborador,
-               c.funcao AS Funcao, e.nome AS EPI_Obrigatorio
-        FROM colaboradores c
-        JOIN obras o ON c.obra_id = o.id
-        JOIN funcao_epi fe ON fe.obra_id = c.obra_id AND LOWER(TRIM(fe.funcao)) = LOWER(TRIM(c.funcao))
-        JOIN epis e ON fe.epi_id = e.id
-        {filtro} AND c.ativo = 1
-          AND NOT EXISTS (
-              SELECT 1 FROM entregas_epi ent
-              WHERE ent.colaborador_id = c.id AND ent.epi_id = e.id AND date(ent.data_validade) >= date(?)
-          )
-        ORDER BY o.nome, c.nome
-        """,
-        params + [hoje],
-    ).fetchall()
-
-    conn.close()
-    return {
-        "materiais_criticos": [dict(r) for r in mat_crit],
-        "epis_vencidos": [dict(r) for r in epis_venc],
-        "epis_a_vencer": [dict(r) for r in epis_avencer],
-        "sem_epi_obrigatorio": [dict(r) for r in sem_epi],
-    }
-
-
-@_cache_leitura
-def resumo_financeiro_completo(obra_id: int | None = None, empresa_id: int | None = None) -> dict:
-    mats = listar_materiais(obra_id, empresa_id=empresa_id)
-    epis = listar_epis(obra_id, empresa_id=empresa_id)
-    eqps = listar_equipamentos(obra_id, empresa_id=empresa_id)
-
-    mat_atual = sum(float(m["valor_total"] or 0) for m in mats)
-    epi_atual = sum(float(e["valor_total"] or 0) for e in epis)
-    eqp_atual = sum(float(q["valor_total"] or 0) for q in eqps)
-    total_atual = mat_atual + epi_atual + eqp_atual
-
-    conn = conectar()
-    filtro = "WHERE 1=1"
-    params = []
-    if empresa_id is not None:
-        filtro += " AND o.empresa_id = ?"
-        params.append(empresa_id)
-    if obra_id is not None:
-        filtro += " AND o.id = ?"
-        params.append(obra_id)
-
-    mat_ent_por_obra = {}
-    for r in conn.execute(
-        f"""
-        SELECT mm.obra_id, COALESCE(SUM(mm.quantidade * mm.valor_unitario), 0) AS total
-        FROM movimentacoes_materiais mm
-        JOIN obras o ON mm.obra_id = o.id
-        {filtro} AND mm.tipo = 'ENTRADA'
-        GROUP BY mm.obra_id
-        """,
-        params,
-    ).fetchall():
-        mat_ent_por_obra[r["obra_id"]] = float(r["total"] or 0)
-
-    epi_ent_por_obra = {}
-    for r in conn.execute(
-        f"""
-        SELECT me.obra_id, COALESCE(SUM(me.quantidade * me.valor_unitario), 0) AS total
-        FROM movimentacoes_epi me
-        JOIN obras o ON me.obra_id = o.id
-        {filtro} AND me.tipo = 'ENTRADA'
-        GROUP BY me.obra_id
-        """,
-        params,
-    ).fetchall():
-        epi_ent_por_obra[r["obra_id"]] = float(r["total"] or 0)
-
-    conn.close()
-
-    mat_ent = sum(mat_ent_por_obra.values())
-    epi_ent = sum(epi_ent_por_obra.values())
-    eqp_ent = eqp_atual
-    total_entradas_geral = mat_ent + epi_ent + eqp_ent
-
-    obras = listar_obras(empresa_id)
-    if obra_id is not None:
-        obras = [o for o in obras if o["id"] == obra_id]
-
-    consolidado = []
-    for o in obras:
-        oid = o["id"]
-        m_o = sum(float(m["valor_total"] or 0) for m in mats if m["obra_id"] == oid)
-        e_o = sum(float(e["valor_total"] or 0) for e in epis if e["obra_id"] == oid)
-        q_o = sum(float(q["valor_total"] or 0) for q in eqps if q["obra_id"] == oid)
-        me_o = mat_ent_por_obra.get(oid, 0.0)
-        ee_o = epi_ent_por_obra.get(oid, 0.0)
-        consolidado.append({
-            "obra": f"{o['codigo']} - {o['nome']}",
-            "mat_atual": round(m_o, 2),
-            "epi_atual": round(e_o, 2),
-            "eqp_atual": round(q_o, 2),
-            "total_atual": round(m_o + e_o + q_o, 2),
-            "mat_ent": round(me_o, 2),
-            "epi_ent": round(ee_o, 2),
-            "eqp_ent": round(q_o, 2),
-            "total_ent": round(me_o + ee_o + q_o, 2),
-        })
-
-    for m in mats:
-        m["peso_percentual"] = (float(m["valor_total"] or 0) / mat_atual * 100.0) if mat_atual > 0 else 0.0
-    mats_rank = sorted(mats, key=lambda x: float(x["valor_total"] or 0), reverse=True)
-
-    for e in epis:
-        e["peso_percentual"] = (float(e["valor_total"] or 0) / epi_atual * 100.0) if epi_atual > 0 else 0.0
-    epis_rank = sorted(epis, key=lambda x: float(x["valor_total"] or 0), reverse=True)
-
-    for q in eqps:
-        q["peso_percentual"] = (float(q["valor_total"] or 0) / eqp_atual * 100.0) if eqp_atual > 0 else 0.0
-    eqps_rank = sorted(eqps, key=lambda x: float(x["valor_total"] or 0), reverse=True)
-
-    return {
-        "materiais_atual": mat_atual,
-        "epis_atual": epi_atual,
-        "equipamentos_atual": eqp_atual,
-        "total_atual": total_atual,
-        "materiais_entradas": mat_ent,
-        "epis_entradas": epi_ent,
-        "equipamentos_entradas": eqp_ent,
-        "total_entradas_geral": total_entradas_geral,
-        "consolidado_obras": consolidado,
-        "materiais_ranking": mats_rank,
-        "epis_ranking": epis_rank,
-        "equipamentos_ranking": eqps_rank,
-    }
+    db.add(log)

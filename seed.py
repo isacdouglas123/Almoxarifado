@@ -1,102 +1,189 @@
-from datetime import date, timedelta
-from conexao import conectar, gerar_hash_senha, inicializar_banco
+from conexao import engine, SessionLocal, Base, executar_migracoes_seguras
 from regras import (
-    cadastrar_colaborador,
-    cadastrar_epi,
-    cadastrar_equipamento,
-    cadastrar_material,
-    criar_empresa,
-    criar_obra,
-    criar_usuario,
-    entregar_epi,
-    entregar_equipamento,
-    limpar_cache_dados,
-    vincular_epi_funcao,
+    Empresa,
+    Obra,
+    Usuario,
+    Colaborador,
+    Material,
+    EPI,
+    Equipamento,
+    registrar_auditoria,
 )
 
-USUARIO_DEV = "Isac.Douglas"
-SENHA_DEV = "53105310aA@"
 
+def inicializar_banco():
+    Base.metadata.create_all(bind=engine)
+    executar_migracoes_seguras()
 
-def _garantir_super_admin() -> None:
-    usuario_login = USUARIO_DEV.strip().lower()
-    conn = conectar()
-    cur = conn.cursor()
-    existente = cur.execute(
-        "SELECT id FROM usuarios WHERE usuario = ?",
-        (usuario_login,),
-    ).fetchone()
-    if not existente:
-        cur.execute(
-            """
-            INSERT INTO usuarios (empresa_id, nome, usuario, senha_hash, perfil, obra_id, ativo)
-            VALUES (?, ?, ?, ?, ?, ?, 1)
-            """,
-            (
-                None,
-                "Desenvolvedor (Super Admin)",
-                usuario_login,
-                gerar_hash_senha(SENHA_DEV),
-                "super_admin",
-                None,
-            ),
-        )
-        conn.commit()
-    conn.close()
+    db = SessionLocal()
+    try:
+        # 1. Garante usuário Desenvolvedor (super_admin)
+        dev = db.query(Usuario).filter(Usuario.login == "dev").first()
+        if not dev:
+            dev = Usuario(
+                empresa_id=None,
+                obra_id=None,
+                nome="Desenvolvedor SaaS",
+                login="dev",
+                senha="123456",
+                perfil="super_admin",
+                ativo=True,
+            )
+            db.add(dev)
+            db.commit()
 
+        # 2. Cria empresa e dados iniciais apenas se não existir nenhuma empresa
+        if db.query(Empresa).count() == 0:
+            emp = Empresa(
+                nome="Construtora Modelo Engenharia LTDA",
+                cnpj="12.345.678/0001-90",
+                plano="Enterprise",
+                email_contato="engenharia@construtoramodelo.com.br",
+                ativa=True,
+            )
+            db.add(emp)
+            db.flush()
 
-def popular_dados_iniciais() -> None:
-    inicializar_banco()
-    _garantir_super_admin()
+            obra1 = Obra(
+                empresa_id=emp.id,
+                codigo="OBRA-01",
+                nome="Residencial Atlântico Sul",
+                cliente="Incorporadora Atlântico",
+                cidade_uf="Natal/RN",
+            )
+            obra2 = Obra(
+                empresa_id=emp.id,
+                codigo="OBRA-02",
+                nome="Galpão Industrial BR-101",
+                cliente="Logística Nordeste S/A",
+                cidade_uf="Parnamirim/RN",
+            )
+            db.add_all([obra1, obra2])
+            db.flush()
 
-    conn = conectar()
-    qtd_empresas = conn.execute("SELECT COUNT(*) AS total FROM empresas").fetchone()["total"]
-    conn.close()
+            u_master = Usuario(
+                empresa_id=emp.id,
+                obra_id=None,
+                nome="Eng. Carlos Mendes (Master)",
+                login="master",
+                senha="123456",
+                perfil="master",
+                ativo=True,
+            )
+            u_obra1 = Usuario(
+                empresa_id=emp.id,
+                obra_id=obra1.id,
+                nome="Almoxarife João Pedro",
+                login="obra1",
+                senha="123456",
+                perfil="obra",
+                ativo=True,
+            )
+            u_obra2 = Usuario(
+                empresa_id=emp.id,
+                obra_id=obra2.id,
+                nome="Almoxarife Marcos Silva",
+                login="obra2",
+                senha="123456",
+                perfil="obra",
+                ativo=True,
+            )
+            db.add_all([u_master, u_obra1, u_obra2])
 
-    if qtd_empresas > 0:
-        limpar_cache_dados()
-        return
+            registrar_auditoria(
+                db,
+                emp.id,
+                emp.nome,
+                dev.id,
+                dev.nome,
+                dev.perfil,
+                "OBRA",
+                "CRIACAO",
+                obra1.codigo,
+                obra1.nome,
+                f"Cliente: {obra1.cliente} | Local: {obra1.cidade_uf}",
+            )
+            registrar_auditoria(
+                db,
+                emp.id,
+                emp.nome,
+                dev.id,
+                dev.nome,
+                dev.perfil,
+                "USUARIO",
+                "CRIACAO",
+                u_master.login,
+                u_master.nome,
+                "Perfil: master | Acesso total à empresa",
+            )
 
-    # Empresa Inicial de Demonstração (Vipetro)
-    emp1 = criar_empresa(
-        "Vipetro Construções e Montagens",
-        "00.000.000/0001-00",
-        "ENTERPRISE",
-        "contato@vipetro.com.br",
-    )
+            colabs = [
+                Colaborador(empresa_id=emp.id, obra_id=obra1.id, matricula="MAT-101", nome="José Ferreira", funcao="Pedreiro"),
+                Colaborador(empresa_id=emp.id, obra_id=obra1.id, matricula="MAT-102", nome="Antônio Lima", funcao="Armador"),
+                Colaborador(empresa_id=emp.id, obra_id=obra2.id, matricula="MAT-201", nome="Rafael Souza", funcao="Soldador"),
+            ]
+            db.add_all(colabs)
 
-    obra1 = criar_obra(emp1, "OBRA-01", "Obra Base Mossoró", "Vipetro", "Mossoró-RN")
-    obra2 = criar_obra(emp1, "OBRA-02", "Obra Estação Canto do Amaro", "Vipetro", "Mossoró-RN")
+            mats = [
+                Material(empresa_id=emp.id, obra_id=obra1.id, codigo="MAT-001", nome="Cimento CP-II 50kg", unidade="SC", estoque_atual=180, estoque_minimo=50, valor_unitario=38.50),
+                Material(empresa_id=emp.id, obra_id=obra1.id, codigo="MAT-002", nome="Vergalhão CA-50 10mm (12m)", unidade="BR", estoque_atual=95, estoque_minimo=30, valor_unitario=54.00),
+                Material(empresa_id=emp.id, obra_id=obra2.id, codigo="MAT-003", nome="Eletrodo E7018 3,25mm", unidade="KG", estoque_atual=40, estoque_minimo=15, valor_unitario=29.90),
+            ]
+            db.add_all(mats)
 
-    criar_usuario("Gestor Master Vipetro", "master", "123456", "master", empresa_id=emp1)
-    criar_usuario("Almoxarife Obra 01", "obra1", "123456", "obra", obra_id=obra1, empresa_id=emp1)
-    criar_usuario("Almoxarife Obra 02", "obra2", "123456", "obra", obra_id=obra2, empresa_id=emp1)
+            epis = [
+                EPI(empresa_id=emp.id, obra_id=obra1.id, codigo="EPI-001", nome="Capacete de Segurança Aba Frontal", ca="31469", validade_ca="15/10/2028", estoque_atual=45, estoque_minimo=10, valor_unitario=24.90),
+                EPI(empresa_id=emp.id, obra_id=obra1.id, codigo="EPI-002", nome="Botina de Segurança Bico Composite", ca="42105", validade_ca="20/05/2028", estoque_atual=28, estoque_minimo=8, valor_unitario=89.00),
+            ]
+            db.add_all(epis)
 
-    c1 = cadastrar_colaborador(obra1, "MAT001", "Carlos Henrique", "Soldador")
-    cadastrar_colaborador(obra1, "MAT002", "João Batista", "Ajudante")
-    cadastrar_colaborador(obra2, "MAT003", "Marcos Silva", "Eletricista")
-
-    cadastrar_material(obra1, "MAT-CIM", "Cimento CP II 50kg", "Civil", "SC", 40, 15, 38.50)
-    cadastrar_material(obra1, "MAT-ELE", "Eletrodo 7018 3,25mm", "Solda", "KG", 12, 20, 42.00)
-    cadastrar_material(obra2, "MAT-CAB", "Cabo Flexível 4mm", "Elétrica", "M", 180, 100, 4.90)
-
-    e1 = cadastrar_epi(obra1, "EPI-CAP", "Capacete Classe B", "CA 31469", 365, 25, 10, 45.00)
-    e2 = cadastrar_epi(obra1, "EPI-LUV", "Luva de Raspa", "CA 15220", 30, 6, 10, 18.50)
-    cadastrar_epi(obra2, "EPI-BOT", "Bota com Biqueira Composite", "CA 40120", 180, 14, 5, 115.00)
-
-    vincular_epi_funcao(obra1, "Soldador", e1)
-    vincular_epi_funcao(obra1, "Soldador", e2)
-    vincular_epi_funcao(obra1, "Ajudante", e1)
-
-    entregar_epi(obra1, c1, e1, 1, (date.today() - timedelta(days=10)).isoformat(), "Entrega inicial")
-    entregar_epi(obra1, c1, e2, 1, (date.today() - timedelta(days=40)).isoformat(), "Troca mensal")
-
-    eq1 = cadastrar_equipamento(obra1, "EQP-FUR", "Furadeira de Impacto Bosch", "Elétrica", 4, 680.00)
-    cadastrar_equipamento(obra1, "EQP-ESM", "Esmerilhadeira 4.1/2", "Elétrica", 3, 420.00)
-    entregar_equipamento(obra1, eq1, c1, 1, "Almoxarife Obra 01", "Uso na frente de solda")
-    limpar_cache_dados()
+            equips = [
+                Equipamento(
+                    empresa_id=emp.id,
+                    obra_id=obra1.id,
+                    codigo="EQP-001",
+                    nome="Martelete Perfurador Rompedor 800W",
+                    categoria="Ferramenta Elétrica",
+                    qtd_total=4,
+                    qtd_disponivel=4,
+                    valor_unitario=950.00,
+                    status_operacional="EM FUNCIONAMENTO",
+                    tipo_posse="PROPRIO",
+                    empresa_locadora="",
+                ),
+                Equipamento(
+                    empresa_id=emp.id,
+                    obra_id=obra1.id,
+                    codigo="EQP-002",
+                    nome="Betoneira 400L Monofásica",
+                    categoria="Equipamento Pesado",
+                    qtd_total=2,
+                    qtd_disponivel=2,
+                    valor_unitario=3800.00,
+                    status_operacional="EM FUNCIONAMENTO",
+                    tipo_posse="ALUGADO",
+                    empresa_locadora="Casa do Construtor Locação",
+                ),
+                Equipamento(
+                    empresa_id=emp.id,
+                    obra_id=obra1.id,
+                    codigo="EQP-003",
+                    nome="Esmerilhadeira Angular 7 Pol.",
+                    categoria="Ferramenta Elétrica",
+                    qtd_total=2,
+                    qtd_disponivel=1,
+                    valor_unitario=620.00,
+                    status_operacional="QUEBRADO",
+                    tipo_posse="PROPRIO",
+                    empresa_locadora="",
+                ),
+            ]
+            db.add_all(equips)
+            db.commit()
+    finally:
+        db.close()
 
 
 if __name__ == "__main__":
-    popular_dados_iniciais()
-    print("Banco OBRACONTROL populado com sucesso!")
+    inicializar_banco()
+    print("Banco OBRACONTROL inicializado com sucesso!")
