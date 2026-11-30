@@ -516,6 +516,38 @@ def tela_landing_e_login():
             line-height: 1.55;
             margin: 0;
         }}
+        .why-card {{
+            background: #FFFFFF;
+            border: 1px solid #E2E8F0;
+            border-left: 4px solid #0B1F3A;
+            border-radius: 10px;
+            padding: 1.45rem 1.5rem;
+            height: 100%;
+            box-shadow: 0 4px 14px rgba(15, 23, 42, 0.04);
+        }}
+        .why-badge {{
+            display: inline-block;
+            background: #E0F2FE;
+            color: #0369A1;
+            font-weight: 800;
+            font-size: 0.76rem;
+            letter-spacing: 0.6px;
+            padding: 0.3rem 0.65rem;
+            border-radius: 5px;
+            margin-bottom: 0.75rem;
+        }}
+        .why-card h3 {{
+            color: #0B1F3A;
+            font-size: 1.08rem;
+            font-weight: 800;
+            margin: 0 0 0.5rem 0;
+        }}
+        .why-card p {{
+            color: #475569;
+            font-size: 0.9rem;
+            line-height: 1.55;
+            margin: 0;
+        }}
         .st-key-cta_banner {{
             background: linear-gradient(90deg, #071934 0%, #1649B8 100%);
             border-radius: 12px;
@@ -689,13 +721,74 @@ def tela_landing_e_login():
             unsafe_allow_html=True,
         )
 
+    st.markdown(
+        """
+        <div class="lp-section" style="padding-top: 3.2rem; padding-bottom: 1.8rem;">
+            <div class="lp-section-header">
+                <div class="lp-section-tag">DIFERENCIAIS OBRACONTROL</div>
+                <h2 class="lp-section-title">Por que construtoras e engenheiros escolhem o OBRACONTROL</h2>
+                <p class="lp-section-sub">
+                    Sem implantação demorada, sem hardware caro e com visibilidade financeira imediata da sua operação.
+                </p>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    _, w1, w2, w3, w4, _ = st.columns([0.12, 1, 1, 1, 1, 0.12], gap="medium")
+    with w1:
+        st.markdown(
+            """
+            <div class="why-card">
+                <div class="why-badge">AGILIDADE</div>
+                <h3>Implantação no Mesmo Dia</h3>
+                <p>Esqueça semanas de configuração ou consultorias complexas. Sua empresa recebe o ambiente e os acessos prontos em minutos.</p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+    with w2:
+        st.markdown(
+            """
+            <div class="why-card">
+                <div class="why-badge">100% NA NUVEM</div>
+                <h3>Sem Equipamentos Caros</h3>
+                <p>Funciona direto no navegador do computador, tablet ou celular do canteiro, sem exigir coletores de dados ou leitores biométricos.</p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+    with w3:
+        st.markdown(
+            """
+            <div class="why-card">
+                <div class="why-badge">FINANCEIRO REAL</div>
+                <h3>Saldo em Reais por Obra</h3>
+                <p>Acompanhe na hora o valor parado em materiais, EPIs e ferramentas por unidade e no consolidado geral da construtora.</p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+    with w4:
+        st.markdown(
+            """
+            <div class="why-card">
+                <div class="why-badge">SEGURANÇA</div>
+                <h3>Acesso Isolado por Canteiro</h3>
+                <p>Cada almoxarife movimenta apenas a sua própria obra, enquanto o gestor Master acompanha todas as frentes em um único painel.</p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
     with st.container(key="cta_banner"):
         col_txt, col_btn = st.columns([3, 1], vertical_alignment="center")
         with col_txt:
             st.markdown(
                 """
-                <h3>Quer implantar este sistema na sua empresa de engenharia?</h3>
-                <p>Tenha controle isolado de todas as suas obras com logins dedicados para cada almoxarife e visão gerencial unificada.</p>
+                <h3>Quer testar o OBRACONTROL gratuitamente na sua obra?</h3>
+                <p>Solicite uma demonstração sem compromisso e tenha controle isolado de todas as suas obras com logins dedicados para cada almoxarife.</p>
                 """,
                 unsafe_allow_html=True,
             )
