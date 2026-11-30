@@ -1,6 +1,7 @@
 import os
-from sqlalchemy import create_engine, text, inspect
+from sqlalchemy import create_engine, text, inspect, Integer
 from sqlalchemy.orm import sessionmaker, declarative_base
+from sqlalchemy.types import TypeDecorator
 
 # Lê DATABASE_URL das variáveis de ambiente / Streamlit Secrets, ou usa SQLite local como fallback
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
@@ -30,6 +31,22 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 
 
+class IntBool(TypeDecorator):
+    """Armazena True/False como INTEGER (1/0) para compatibilidade com tabelas PostgreSQL/SQLite existentes."""
+    impl = Integer
+    cache_ok = True
+
+    def process_bind_param(self, value, dialect):
+        if value is None:
+            return None
+        return 1 if bool(value) else 0
+
+    def process_result_value(self, value, dialect):
+        if value is None:
+            return False
+        return bool(value)
+
+
 def get_db():
     db = SessionLocal()
     try:
@@ -40,6 +57,8 @@ def get_db():
 
 
 def _sql_type_para_coluna(col, is_sqlite: bool) -> str:
+    if isinstance(col.type, IntBool):
+        return "INTEGER DEFAULT 1"
     tipo_str = str(col.type).upper()
     if "BOOL" in tipo_str:
         return "INTEGER DEFAULT 1" if is_sqlite else "BOOLEAN DEFAULT TRUE"
@@ -52,7 +71,6 @@ def _sql_type_para_coluna(col, is_sqlite: bool) -> str:
         return "TIMESTAMP"
     if "TEXT" in tipo_str:
         return "TEXT"
-    # VARCHAR / String
     length = getattr(col.type, "length", None) or 150
     default_arg = getattr(col.default, "arg", None)
     if isinstance(default_arg, str):
@@ -62,7 +80,7 @@ def _sql_type_para_coluna(col, is_sqlite: bool) -> str:
 
 
 def executar_migracoes_seguras():
-    """Sincroniza automaticamente qualquer coluna nova em tabelas já existentes no PostgreSQL ou SQLite."""
+    """Adiciona colunas novas e libera restrições NOT NULL de colunas legadas sem apagar dados."""
     insp = inspect(engine)
     tabelas_existentes = set(insp.get_table_names())
     is_sqlite = DATABASE_URL.startswith("sqlite")
@@ -70,7 +88,12 @@ def executar_migracoes_seguras():
     for table_name, table in Base.metadata.tables.items():
         if table_name not in tabelas_existentes:
             continue
-        colunas_existentes = {c["name"] for c in insp.get_columns(table_name)}
+
+        cols_db = insp.get_columns(table_name)
+        colunas_existentes = {c["name"] for c in cols_db}
+        colunas_modelo = {c.name for c in table.columns}
+
+        # 1. Adiciona colunas novas que ainda não existem no banco
         for col in table.columns:
             if col.name not in colunas_existentes:
                 col_def = _sql_type_para_coluna(col, is_sqlite)
@@ -80,3 +103,14 @@ def executar_migracoes_seguras():
                         conn.execute(text(sql))
                 except Exception:
                     pass
+
+        # 2. No PostgreSQL, remove NOT NULL de colunas antigas que não pertencem ao modelo atual
+        if not is_sqlite:
+            for c_info in cols_db:
+                cname = c_info["name"]
+                if cname not in colunas_modelo and not c_info.get("nullable", True):
+                    try:
+                        with engine.begin() as conn:
+                            conn.execute(text(f'ALTER TABLE "{table_name}" ALTER COLUMN "{cname}" DROP NOT NULL'))
+                    except Exception:
+                        pass
