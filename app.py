@@ -942,6 +942,14 @@ if user["perfil"] == "super_admin":
         emp_sel_label = st.selectbox("Inspecionar Empresa", list(opcoes_emp.keys()))
         empresa_ativa_id = opcoes_emp[emp_sel_label]
 
+        obras = listar_obras(empresa_ativa_id)
+        opcoes_obra_dev = {"Todas as Obras (Geral)": None}
+        for o in obras:
+            pref_emp = f"[{o['empresa_nome']}] " if (empresa_ativa_id is None and o.get("empresa_nome")) else ""
+            opcoes_obra_dev[f"{pref_emp}{o['codigo']} - {o['nome']}"] = o["id"]
+        obra_dev_label = st.selectbox("Unidade / Obra", list(opcoes_obra_dev.keys()))
+        obra_filtro_id = opcoes_obra_dev[obra_dev_label]
+
         st.markdown("<hr style='border-color:#14305C;margin:10px 0;'>", unsafe_allow_html=True)
 
         paginas_dev = [
@@ -968,9 +976,7 @@ if user["perfil"] == "super_admin":
             del st.session_state["usuario_logado"]
             st.rerun()
 
-    obras = listar_obras(empresa_ativa_id)
-    obra_filtro_id = None
-    subtitulo_unidade = emp_sel_label
+    subtitulo_unidade = f"{emp_sel_label} • {obra_dev_label}" if obra_filtro_id is not None else emp_sel_label
 else:
     # ===================== SIDEBAR EMPRESA CLIENTE (MASTER / OBRA) =====================
     empresa_ativa_id = user["empresa_id"]
@@ -1904,6 +1910,24 @@ if pagina == "Painel SaaS (Empresas)" and user["perfil"] == "super_admin":
             df_emp["ativa"] = df_emp["ativa"].map({1: "ATIVA", 0: "BLOQUEADA"})
             df_emp.columns = ["ID", "Empresa", "CNPJ", "Plano", "Status", "Obras", "Usuários", "Criado em"]
             st.dataframe(df_emp, use_container_width=True, hide_index=True)
+
+            st.divider()
+            st.subheader("Obras Cadastradas por Empresa")
+            if todas_obras:
+                df_obras_saas = pd.DataFrame(todas_obras)
+                mapa_cols_ob = {
+                    "empresa_nome": "Empresa",
+                    "codigo": "Código",
+                    "nome": "Nome da Obra",
+                    "cliente": "Cliente",
+                    "cidade": "Cidade",
+                    "criado_em": "Criado em",
+                }
+                cols_existentes = [c for c in mapa_cols_ob if c in df_obras_saas.columns]
+                df_obras_view = df_obras_saas[cols_existentes].rename(columns=mapa_cols_ob)
+                st.dataframe(df_obras_view, use_container_width=True, hide_index=True)
+            else:
+                st.info("Nenhuma obra cadastrada em nenhuma empresa ainda.")
         else:
             st.info("Nenhuma empresa cadastrada.")
 
