@@ -27,7 +27,6 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-# Inicializa tabelas e migrações seguras uma vez por sessão
 if "db_ready" not in st.session_state:
     inicializar_banco()
     st.session_state["db_ready"] = True
@@ -240,18 +239,15 @@ def render_landing_page():
     st.markdown("<br>", unsafe_allow_html=True)
     assunto = urllib.parse.quote("Solicitação de Implantação / Teste Gratuito - OBRACONTROL")
     corpo = urllib.parse.quote(
-        "Olá, equipe OBRACONTROL!
-
-Gostaria de solicitar a implantação / teste gratuito da plataforma:
-"
-        "- Nome da Empresa:
-- CNPJ:
-- Responsável Master:
-- E-mail:
-- Telefone/WhatsApp:
-- Cidade/UF:
-- Quantidade estimada de obras:
-"
+        "Olá, equipe OBRACONTROL!\n\n"
+        "Gostaria de solicitar a implantação / teste gratuito da plataforma:\n"
+        "- Nome da Empresa:\n"
+        "- CNPJ:\n"
+        "- Responsável Master:\n"
+        "- E-mail:\n"
+        "- Telefone/WhatsApp:\n"
+        "- Cidade/UF:\n"
+        "- Quantidade estimada de obras:\n"
     )
     mailto_link = f"mailto:suportealm2@gmail.com?subject={assunto}&body={corpo}"
 
@@ -300,9 +296,6 @@ def render_app():
 
     db = get_db()
     try:
-        # ----------------------------------------------------------------------
-        # SIDEBAR: IDENTIDADE, SELETOR DE EMPRESA (DEV) E FILTRO DE OBRA
-        # ----------------------------------------------------------------------
         with st.sidebar:
             st.markdown(
                 """
@@ -331,7 +324,6 @@ def render_app():
                 emp_obj = db.query(Empresa).filter(Empresa.id == user_empresa_id).first()
                 empresa_ativa_nome = emp_obj.nome if emp_obj else "Empresa"
 
-            # Filtro de Obra
             obra_ativa_id = None
             obra_ativa_nome = "Todas as Obras"
 
@@ -352,7 +344,6 @@ def render_app():
                 obra_ativa_id = opcoes_obra[escolha_obra]
                 obra_ativa_nome = escolha_obra
 
-            # Menu de Navegação
             menus = []
             if perfil == "super_admin":
                 menus.append("🌐 Painel SaaS (Empresas)")
@@ -379,7 +370,6 @@ def render_app():
                     del st.session_state[k]
                 st.rerun()
 
-        # Helpers de filtro por escopo
         def filtrar_escopo(query, model):
             if empresa_ativa_id is not None and hasattr(model, "empresa_id"):
                 query = query.filter(model.empresa_id == empresa_ativa_id)
@@ -824,7 +814,7 @@ def render_app():
                                 st.rerun()
 
         # ======================================================================
-        # MÓDULO 6: EQUIPAMENTOS E FERRAMENTAS (COM STATUS QUEBRADO/FUNCIONANDO E ALUGADO/PRÓPRIO)
+        # MÓDULO 6: EQUIPAMENTOS E FERRAMENTAS
         # ======================================================================
         elif menu_selecionado == "🛠️ Equipamentos e Ferramentas":
             st.title("🛠️ Equipamentos e Ferramentas")
@@ -841,7 +831,6 @@ def render_app():
                 ]
             )
 
-            # --- ABA 1: INVENTÁRIO, FILTRO DE CONDIÇÃO/POSSE E ATUALIZAÇÃO RÁPIDA ---
             with tab_inv:
                 equips = filtrar_escopo(db.query(Equipamento), Equipamento).all()
 
@@ -921,7 +910,6 @@ def render_app():
                             st.success(f"Equipamento '{eq_sel_obj.nome}' atualizado com sucesso!")
                             st.rerun()
 
-            # --- ABA 2: ENTREGA / CAUTELA ---
             with tab_cautela:
                 equips = filtrar_escopo(db.query(Equipamento), Equipamento).all()
                 colabs = filtrar_escopo(db.query(Colaborador), Colaborador).all()
@@ -962,7 +950,6 @@ def render_app():
                                 st.success("Cautela registrada com sucesso!")
                                 st.rerun()
 
-            # --- ABA 3: DEVOLUÇÃO ---
             with tab_dev:
                 cautelas_abertas = filtrar_escopo(
                     db.query(CautelaEquipamento).filter(CautelaEquipamento.status == "EM USO"),
@@ -998,7 +985,6 @@ def render_app():
                             st.success(f"Devolução confirmada! Condição registrada: {cond_retorno}.")
                             st.rerun()
 
-            # --- ABA 4: HISTÓRICO ---
             with tab_hist:
                 cautelas = filtrar_escopo(db.query(CautelaEquipamento), CautelaEquipamento).order_by(CautelaEquipamento.id.desc()).all()
                 mapa_q = {q.id: q for q in db.query(Equipamento).all()}
@@ -1025,7 +1011,6 @@ def render_app():
                 if not df_h.empty:
                     st.download_button("📥 Exportar Histórico (CSV)", to_csv_bytes(df_h), "historico_equipamentos.csv", "text/csv")
 
-            # --- ABA 5: CADASTRAR NOVO EQUIPAMENTO ---
             with tab_cad:
                 if not obras_validas:
                     st.warning("Nenhuma obra disponível para cadastro.")
@@ -1134,7 +1119,6 @@ def render_app():
                 ]
             )
 
-            # --- ABA 1: OBRAS ---
             with tab_obras:
                 if not empresa_ativa_id:
                     st.info("Selecione uma empresa específica na barra lateral para cadastrar novas obras.")
@@ -1202,14 +1186,12 @@ def render_app():
                                 o.nome,
                                 f"Cliente: {o.cliente or '-'} | Local: {o.cidade_uf or '-'}",
                             )
-                            # Desvincula usuários desta obra antes de excluir
                             db.query(Usuario).filter(Usuario.obra_id == o.id).update({"obra_id": None})
                             db.delete(o)
                             db.commit()
                             st.warning(f"Obra '{o.codigo} - {o.nome}' excluída e registrada no histórico.")
                             st.rerun()
 
-            # --- ABA 2: USUÁRIOS ---
             with tab_users:
                 if not empresa_ativa_id:
                     st.info("Selecione uma empresa específica na barra lateral para criar usuários.")
@@ -1298,7 +1280,6 @@ def render_app():
                                 st.warning(f"Usuário '{u.login}' excluído e registrado no histórico.")
                                 st.rerun()
 
-            # --- ABA 3: HISTÓRICO DE AUDITORIA (CRIAÇÃO E EXCLUSÃO) ---
             with tab_auditoria:
                 st.subheader("📜 Histórico de Criação e Exclusão (Obras e Usuários)")
                 st.caption("Trilha de auditoria imutável visível para o Desenvolvedor (dev) e Gestor Master.")
