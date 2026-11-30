@@ -20,7 +20,7 @@ def _cache_leitura(func):
     try:
         import streamlit as st
 
-        return st.cache_data(ttl=25, show_spinner=False)(func)
+        return st.cache_data(ttl=120, show_spinner=False)(func)
     except Exception:
         return func
 
@@ -918,29 +918,36 @@ def resumo_financeiro_completo(obra_id: int | None = None, empresa_id: int | Non
         filtro += " AND o.id = ?"
         params.append(obra_id)
 
-    mat_ent = float(
-        conn.execute(
-            f"""
-            SELECT COALESCE(SUM(mm.quantidade * mm.valor_unitario), 0)
-            FROM movimentacoes_materiais mm
-            JOIN obras o ON mm.obra_id = o.id
-            {filtro} AND mm.tipo = 'ENTRADA'
-            """,
-            params,
-        ).fetchone()[0]
-    )
+    mat_ent_por_obra = {}
+    for r in conn.execute(
+        f"""
+        SELECT mm.obra_id, COALESCE(SUM(mm.quantidade * mm.valor_unitario), 0) AS total
+        FROM movimentacoes_materiais mm
+        JOIN obras o ON mm.obra_id = o.id
+        {filtro} AND mm.tipo = 'ENTRADA'
+        GROUP BY mm.obra_id
+        """,
+        params,
+    ).fetchall():
+        mat_ent_por_obra[r["obra_id"]] = float(r["total"] or 0)
 
-    epi_ent = float(
-        conn.execute(
-            f"""
-            SELECT COALESCE(SUM(me.quantidade * me.valor_unitario), 0)
-            FROM movimentacoes_epi me
-            JOIN obras o ON me.obra_id = o.id
-            {filtro} AND me.tipo = 'ENTRADA'
-            """,
-            params,
-        ).fetchone()[0]
-    )
+    epi_ent_por_obra = {}
+    for r in conn.execute(
+        f"""
+        SELECT me.obra_id, COALESCE(SUM(me.quantidade * me.valor_unitario), 0) AS total
+        FROM movimentacoes_epi me
+        JOIN obras o ON me.obra_id = o.id
+        {filtro} AND me.tipo = 'ENTRADA'
+        GROUP BY me.obra_id
+        """,
+        params,
+    ).fetchall():
+        epi_ent_por_obra[r["obra_id"]] = float(r["total"] or 0)
+
+    conn.close()
+
+    mat_ent = sum(mat_ent_por_obra.values())
+    epi_ent = sum(epi_ent_por_obra.values())
     eqp_ent = eqp_atual
     total_entradas_geral = mat_ent + epi_ent + eqp_ent
 
@@ -954,18 +961,8 @@ def resumo_financeiro_completo(obra_id: int | None = None, empresa_id: int | Non
         m_o = sum(float(m["valor_total"] or 0) for m in mats if m["obra_id"] == oid)
         e_o = sum(float(e["valor_total"] or 0) for e in epis if e["obra_id"] == oid)
         q_o = sum(float(q["valor_total"] or 0) for q in eqps if q["obra_id"] == oid)
-        me_o = float(
-            conn.execute(
-                "SELECT COALESCE(SUM(quantidade * valor_unitario), 0) FROM movimentacoes_materiais WHERE obra_id = ? AND tipo = 'ENTRADA'",
-                (oid,),
-            ).fetchone()[0]
-        )
-        ee_o = float(
-            conn.execute(
-                "SELECT COALESCE(SUM(quantidade * valor_unitario), 0) FROM movimentacoes_epi WHERE obra_id = ? AND tipo = 'ENTRADA'",
-                (oid,),
-            ).fetchone()[0]
-        )
+        me_o = mat_ent_por_obra.get(oid, 0.0)
+        ee_o = epi_ent_por_obra.get(oid, 0.0)
         consolidado.append({
             "obra": f"{o['codigo']} - {o['nome']}",
             "mat_atual": round(m_o, 2),
@@ -977,7 +974,6 @@ def resumo_financeiro_completo(obra_id: int | None = None, empresa_id: int | Non
             "eqp_ent": round(q_o, 2),
             "total_ent": round(me_o + ee_o + q_o, 2),
         })
-    conn.close()
 
     for m in mats:
         m["peso_percentual"] = (float(m["valor_total"] or 0) / mat_atual * 100.0) if mat_atual > 0 else 0.0

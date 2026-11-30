@@ -137,6 +137,25 @@ def formatar_moeda(valor: float) -> str:
     return f"R$ {valor:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
 
+def render_subnav(label: str, options: list[str], key: str) -> str:
+    if hasattr(st, "segmented_control"):
+        escolha = st.segmented_control(
+            label,
+            options=options,
+            default=options[0],
+            label_visibility="collapsed",
+            key=key,
+        )
+        return escolha if escolha in options else options[0]
+    return st.radio(
+        label,
+        options=options,
+        horizontal=True,
+        label_visibility="collapsed",
+        key=key,
+    )
+
+
 def render_kpi_cards(cards: list[tuple]) -> None:
     cols = st.columns(len(cards))
     for col, item in zip(cols, cards):
@@ -1071,102 +1090,12 @@ def _exibir_relatorio_padrao(
         components.html(html_doc, height=620, scrolling=True)
 
 
-st.markdown(
-    f"""
-    <div class="vipetro-header">
-        <h1>{pagina}</h1>
-        <p>Escopo: {subtitulo_unidade} • Operador: {user['nome']}</p>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
-
-
-# ===================== 0. PAINEL SAAS (SUPER ADMIN) =====================
-if pagina == "Painel SaaS (Empresas)" and user["perfil"] == "super_admin":
-    empresas = listar_empresas()
-    todas_obras = listar_obras()
-    todos_users = listar_usuarios()
-
-    render_kpi_cards([
-        ("Empresas Cadastradas", str(len(empresas)), "Clientes ativos e inativos", True),
-        ("Obras Ativas na Plataforma", str(len(todas_obras)), "Total em todas as empresas", False),
-        ("Usuários Totais", str(len(todos_users)), "Masters, Obras e Devs", False),
-    ])
-
-    dev_tab1, dev_tab2, dev_tab3 = st.tabs([
-        "Empresas Clientes",
-        "Nova Empresa + Master",
-        "Status / Bloqueio de Acesso",
-    ])
-
-    with dev_tab1:
-        if empresas:
-            df_emp = pd.DataFrame(empresas)[["id", "nome", "cnpj", "plano", "ativa", "total_obras", "total_usuarios", "criado_em"]]
-            df_emp["ativa"] = df_emp["ativa"].map({1: "ATIVA", 0: "BLOQUEADA"})
-            df_emp.columns = ["ID", "Empresa", "CNPJ", "Plano", "Status", "Obras", "Usuários", "Criado em"]
-            st.dataframe(df_emp, use_container_width=True, hide_index=True)
-        else:
-            st.info("Nenhuma empresa cadastrada.")
-
-    with dev_tab2:
-        st.subheader("Cadastrar Nova Empresa Cliente")
-        with st.form("form_nova_empresa_saas"):
-            c1, c2, c3 = st.columns([2, 1, 1])
-            nome_emp = c1.text_input("Nome da Empresa", placeholder="Ex: Construtora Alfa Ltda")
-            cnpj_emp = c2.text_input("CNPJ", placeholder="00.000.000/0001-00")
-            plano_emp = c3.selectbox("Plano", ["STARTER", "PROFISSIONAL", "ENTERPRISE"])
-
-            st.markdown("**Acesso Inicial do Gestor Master da Empresa**")
-            u1, u2, u3 = st.columns(3)
-            nome_m = u1.text_input("Nome do Gestor Master", placeholder="Ex: João Diretor")
-            login_m = u2.text_input("Login Master", placeholder="Ex: alfa_master")
-            senha_m = u3.text_input("Senha Inicial", type="password", value="123456")
-
-            if st.form_submit_button("Criar Empresa e Login Master", type="primary"):
-                try:
-                    nova_emp_id = criar_empresa(nome_emp, cnpj_emp, plano_emp)
-                    if nome_m.strip() and login_m.strip() and senha_m.strip():
-                        criar_usuario(nome_m, login_m, senha_m, "master", empresa_id=nova_emp_id)
-                    st.success(f"Empresa '{nome_emp}' criada com sucesso!")
-                    st.rerun()
-                except Exception as e:
-                    st.error(f"Erro: {e}")
-
-    with dev_tab3:
-        col_st1, col_st2 = st.columns(2)
-        with col_st1:
-            st.subheader("Ativar / Bloquear Empresa")
-            if empresas:
-                op_st = {f"{e['nome']} ({'ATIVA' if e['ativa'] else 'BLOQUEADA'})": e for e in empresas}
-                sel_st = st.selectbox("Selecione a empresa", list(op_st.keys()))
-                emp_obj = op_st[sel_st]
-                novo_status = st.radio("Definir Status", ["ATIVA", "BLOQUEADA"], index=0 if emp_obj["ativa"] else 1, horizontal=True)
-                if st.button("Salvar Status da Empresa", type="primary"):
-                    alternar_status_empresa(emp_obj["id"], novo_status == "ATIVA")
-                    st.success("Status atualizado!")
-                    st.rerun()
-
-        with col_st2:
-            st.subheader("Excluir Empresa Permanentemente")
-            if empresas:
-                op_del_e = {f"{e['id']} - {e['nome']}": e["id"] for e in empresas}
-                sel_del_e = st.selectbox("Empresa para excluir", list(op_del_e.keys()))
-                conf_del_e = st.checkbox("Confirmo excluir esta empresa, suas obras, estoques e usuários.")
-                if st.button("Excluir Empresa", disabled=not conf_del_e):
-                    try:
-                        excluir_empresa(op_del_e[sel_del_e])
-                        st.success("Empresa removida!")
-                        st.rerun()
-                    except Exception as e:
-                        st.error(f"Erro: {e}")
-
-
-# ===================== 1. DASHBOARD GERENCIAL =====================
-elif pagina == "Dashboard Gerencial":
-    alertas = obter_alertas(obra_filtro_id, empresa_id=empresa_ativa_id)
-    fin = resumo_financeiro_completo(obra_filtro_id, empresa_id=empresa_ativa_id)
-    eqps = listar_movimentacoes_equipamentos(obra_filtro_id, status="EM USO", empresa_id=empresa_ativa_id)
+# ===================== FRAGMENTOS DE MÓDULOS =====================
+@st.fragment
+def _render_dashboard_gerencial(obra_id_atual: int | None, emp_id_atual: int | None) -> None:
+    alertas = obter_alertas(obra_id_atual, empresa_id=emp_id_atual)
+    fin = resumo_financeiro_completo(obra_id_atual, empresa_id=emp_id_atual)
+    eqps = listar_movimentacoes_equipamentos(obra_id_atual, status="EM USO", empresa_id=emp_id_atual)
 
     st.markdown('<div class="section-label">Patrimônio e Estoque Atual (Quanto Tenho Agora)</div>', unsafe_allow_html=True)
     render_kpi_cards([
@@ -1192,24 +1121,29 @@ elif pagina == "Dashboard Gerencial":
     ])
 
     st.subheader("Alertas Ativos")
-    t1, t2, t3 = st.tabs([
-        "Materiais Abaixo do Mínimo",
-        "EPIs Vencidos / A Vencer",
-        "Colaboradores sem EPI Obrigatório",
-    ])
-    with t1:
+    alerta_sub = render_subnav(
+        "Alertas Ativos",
+        [
+            "Materiais Abaixo do Mínimo",
+            "EPIs Vencidos / A Vencer",
+            "Colaboradores sem EPI Obrigatório",
+        ],
+        key="nav_sub_dashboard_alertas",
+    )
+
+    if alerta_sub == "Materiais Abaixo do Mínimo":
         df_mc = pd.DataFrame(alertas["materiais_criticos"])
         if not df_mc.empty:
             st.dataframe(df_mc, use_container_width=True, hide_index=True)
         else:
             st.success("Nenhum material abaixo do estoque mínimo.")
-    with t2:
+    elif alerta_sub == "EPIs Vencidos / A Vencer":
         df_ev = pd.DataFrame(alertas["epis_vencidos"] + alertas["epis_a_vencer"])
         if not df_ev.empty:
             st.dataframe(df_ev, use_container_width=True, hide_index=True)
         else:
             st.success("Nenhum EPI vencido ou próximo do vencimento.")
-    with t3:
+    elif alerta_sub == "Colaboradores sem EPI Obrigatório":
         df_so = pd.DataFrame(alertas["sem_epi_obrigatorio"])
         if not df_so.empty:
             st.dataframe(df_so, use_container_width=True, hide_index=True)
@@ -1217,9 +1151,9 @@ elif pagina == "Dashboard Gerencial":
             st.success("Todos os colaboradores estão com os EPIs obrigatórios entregues.")
 
 
-# ===================== 2. MATERIAIS E ESTOQUE =====================
-elif pagina == "Materiais e Estoque":
-    mats = listar_materiais(obra_filtro_id, empresa_id=empresa_ativa_id)
+@st.fragment
+def _render_materiais_estoque(obra_id_atual: int | None, emp_id_atual: int | None) -> None:
+    mats = listar_materiais(obra_id_atual, empresa_id=emp_id_atual)
     valor_total_mat = sum(float(m["valor_total"] or 0) for m in mats)
     criticos_mat = sum(1 for m in mats if float(m["quantidade_atual"]) <= float(m["estoque_minimo"]))
 
@@ -1229,15 +1163,19 @@ elif pagina == "Materiais e Estoque":
         ("Abaixo do Estoque Mínimo", str(criticos_mat)),
     ])
 
-    aba1, aba2, aba3, aba4, aba5 = st.tabs([
-        "Estoque Atual",
-        "Cadastrar / Excluir Material",
-        "Entrada / Saída",
-        "Ajuste de Inventário",
-        "Relatório por Período",
-    ])
+    mat_sub = render_subnav(
+        "Seção Materiais e Estoque",
+        [
+            "Estoque Atual",
+            "Cadastrar / Excluir Material",
+            "Entrada / Saída",
+            "Ajuste de Inventário",
+            "Relatório por Período",
+        ],
+        key="nav_sub_materiais",
+    )
 
-    with aba1:
+    if mat_sub == "Estoque Atual":
         if mats:
             df = pd.DataFrame(mats)[
                 ["obra_nome", "codigo", "nome", "categoria", "unidade", "quantidade_atual", "estoque_minimo", "valor_unitario", "valor_total"]
@@ -1250,7 +1188,7 @@ elif pagina == "Materiais e Estoque":
         else:
             st.info("Nenhum material cadastrado.")
 
-    with aba2:
+    elif mat_sub == "Cadastrar / Excluir Material":
         col_cad, col_exc = st.columns(2)
         with col_cad:
             st.subheader("Novo Material")
@@ -1294,7 +1232,7 @@ elif pagina == "Materiais e Estoque":
             else:
                 st.info("Nenhum material disponível para exclusão.")
 
-    with aba3:
+    elif mat_sub == "Entrada / Saída":
         st.subheader("Registrar Entrada ou Saída")
         obra_id_mov = selecionar_obra_acao("mat_mov_obra")
         mats_mov = listar_materiais(obra_id_mov) if obra_id_mov else []
@@ -1330,7 +1268,7 @@ elif pagina == "Materiais e Estoque":
         else:
             st.info("Cadastre materiais nesta obra primeiro.")
 
-    with aba4:
+    elif mat_sub == "Ajuste de Inventário":
         st.subheader("Ajuste de Estoque (Inventário Real)")
         st.caption("Utilize esta opção quando a contagem física divergir da quantidade registrada no sistema.")
         obra_id_aj = selecionar_obra_acao("mat_aj_obra")
@@ -1360,14 +1298,14 @@ elif pagina == "Materiais e Estoque":
         else:
             st.info("Nenhum material encontrado.")
 
-    with aba5:
+    elif mat_sub == "Relatório por Período":
         st.subheader("Relatório de Entradas, Saídas e Ajustes")
         f1, f2, f3 = st.columns(3)
         dt_ini = f1.date_input("Data Inicial", value=date.today() - timedelta(days=30), key="mat_dt_ini")
         dt_fim = f2.date_input("Data Final", value=date.today(), key="mat_dt_fim")
         tipo_f = f3.selectbox("Tipo", ["TODOS", "ENTRADA", "SAIDA", "AJUSTE"], key="mat_tipo_f")
 
-        movs = listar_movimentacoes_materiais(obra_filtro_id, dt_ini.isoformat(), dt_fim.isoformat(), tipo_f, empresa_id=empresa_ativa_id)
+        movs = listar_movimentacoes_materiais(obra_id_atual, dt_ini.isoformat(), dt_fim.isoformat(), tipo_f, empresa_id=emp_id_atual)
         if movs:
             df_m = pd.DataFrame(movs)
             qtd_soma, val_soma = _resumo_movimentacoes_seguro(df_m)
@@ -1387,8 +1325,8 @@ elif pagina == "Materiais e Estoque":
             st.info("Nenhuma movimentação encontrada no período selecionado.")
 
 
-# ===================== 3. CUSTOS E PATRIMÔNIO (GERAL E POR OBRA) =====================
-elif pagina == "Custos e Patrimônio":
+@st.fragment
+def _render_custos_patrimonio(obra_id_atual: int | None, emp_id_atual: int | None) -> None:
     if user["perfil"] in ("master", "super_admin"):
         opcoes_fin = {"Visão Geral (Todas as Obras)": None}
         for o in obras:
@@ -1396,9 +1334,9 @@ elif pagina == "Custos e Patrimônio":
 
         chaves_fin = list(opcoes_fin.keys())
         idx_padrao = 0
-        if obra_filtro_id is not None:
+        if obra_id_atual is not None:
             for idx, k in enumerate(chaves_fin):
-                if opcoes_fin[k] == obra_filtro_id:
+                if opcoes_fin[k] == obra_id_atual:
                     idx_padrao = idx
                     break
 
@@ -1407,7 +1345,7 @@ elif pagina == "Custos e Patrimônio":
     else:
         obra_fin_id = user["obra_id"]
 
-    fin = resumo_financeiro_completo(obra_fin_id, empresa_id=empresa_ativa_id)
+    fin = resumo_financeiro_completo(obra_fin_id, empresa_id=emp_id_atual)
 
     st.markdown('<div class="section-label">Saldo Atual por Categoria (Quanto Tenho Agora)</div>', unsafe_allow_html=True)
     render_kpi_cards([
@@ -1425,14 +1363,18 @@ elif pagina == "Custos e Patrimônio":
         ("Total de Entradas (Soma dos 3)", formatar_moeda(fin["total_entradas_geral"]), "Materiais + EPIs + Equipamentos", True),
     ])
 
-    f_tab1, f_tab2, f_tab3, f_tab4 = st.tabs([
-        "Consolidado por Obra",
-        "Custos de Materiais",
-        "Custos de EPIs",
-        "Patrimônio Equipamentos",
-    ])
+    fin_sub = render_subnav(
+        "Seção Custos e Patrimônio",
+        [
+            "Consolidado por Obra",
+            "Custos de Materiais",
+            "Custos de EPIs",
+            "Patrimônio Equipamentos",
+        ],
+        key="nav_sub_custos_patrimonio",
+    )
 
-    with f_tab1:
+    if fin_sub == "Consolidado por Obra":
         if fin["consolidado_obras"]:
             df_cons = pd.DataFrame(fin["consolidado_obras"])
             df_cons.columns = [
@@ -1491,7 +1433,7 @@ elif pagina == "Custos e Patrimônio":
         else:
             st.info("Nenhum dado disponível.")
 
-    with f_tab2:
+    elif fin_sub == "Custos de Materiais":
         ranking_mat = fin["materiais_ranking"]
         if ranking_mat:
             df_fin_mat = pd.DataFrame(ranking_mat)[
@@ -1516,7 +1458,7 @@ elif pagina == "Custos e Patrimônio":
         else:
             st.info("Nenhum material cadastrado.")
 
-    with f_tab3:
+    elif fin_sub == "Custos de EPIs":
         ranking_epi = fin["epis_ranking"]
         if ranking_epi:
             df_fin_epi = pd.DataFrame(ranking_epi)[
@@ -1541,7 +1483,7 @@ elif pagina == "Custos e Patrimônio":
         else:
             st.info("Nenhum EPI cadastrado.")
 
-    with f_tab4:
+    elif fin_sub == "Patrimônio Equipamentos":
         ranking_eqp = fin["equipamentos_ranking"]
         if ranking_eqp:
             df_fin_eqp = pd.DataFrame(ranking_eqp)[
@@ -1567,9 +1509,9 @@ elif pagina == "Custos e Patrimônio":
             st.info("Nenhum equipamento cadastrado.")
 
 
-# ===================== 4. CONTROLE DE EPIs =====================
-elif pagina == "Controle de EPIs":
-    epis = listar_epis(obra_filtro_id, empresa_id=empresa_ativa_id)
+@st.fragment
+def _render_controle_epis(obra_id_atual: int | None, emp_id_atual: int | None) -> None:
+    epis = listar_epis(obra_id_atual, empresa_id=emp_id_atual)
     total_unid_epi = sum(int(e["quantidade_atual"]) for e in epis)
     valor_total_epi = sum(float(e["valor_total"] or 0) for e in epis)
     criticos_epi = sum(1 for e in epis if int(e["quantidade_atual"]) <= int(e["estoque_minimo"]))
@@ -1581,14 +1523,18 @@ elif pagina == "Controle de EPIs":
         ("EPIs Abaixo do Mínimo", str(criticos_epi)),
     ])
 
-    e_aba1, e_aba2, e_aba3, e_aba4 = st.tabs([
-        "Estoque de EPIs",
-        "Cadastrar / Entrada",
-        "Entregar EPI / Função",
-        "Relatório Entrada e Saída",
-    ])
+    epi_sub = render_subnav(
+        "Seção Controle de EPIs",
+        [
+            "Estoque de EPIs",
+            "Cadastrar / Entrada",
+            "Entregar EPI / Função",
+            "Relatório Entrada e Saída",
+        ],
+        key="nav_sub_epis",
+    )
 
-    with e_aba1:
+    if epi_sub == "Estoque de EPIs":
         if epis:
             df_ep_list = pd.DataFrame(epis)[
                 ["obra_nome", "codigo", "nome", "ca", "validade_dias", "quantidade_atual", "estoque_minimo", "valor_unitario", "valor_total"]
@@ -1601,7 +1547,7 @@ elif pagina == "Controle de EPIs":
         else:
             st.info("Nenhum EPI cadastrado.")
 
-    with e_aba2:
+    elif epi_sub == "Cadastrar / Entrada":
         col1, col2 = st.columns(2)
         with col1:
             st.subheader("Cadastrar Novo EPI")
@@ -1653,7 +1599,7 @@ elif pagina == "Controle de EPIs":
                         except Exception as e:
                             st.error(f"Erro: {e}")
 
-    with e_aba3:
+    elif epi_sub == "Entregar EPI / Função":
         col1, col2 = st.columns(2)
         with col1:
             st.subheader("Entregar EPI ao Colaborador")
@@ -1695,14 +1641,14 @@ elif pagina == "Controle de EPIs":
                         except Exception as e:
                             st.error(f"Erro: {e}")
 
-    with e_aba4:
+    elif epi_sub == "Relatório Entrada e Saída":
         st.subheader("Relatório de Entradas e Saídas de EPI")
         ef1, ef2, ef3 = st.columns(3)
         edt_ini = ef1.date_input("Data Inicial", value=date.today() - timedelta(days=30), key="epi_dt_ini")
         edt_fim = ef2.date_input("Data Final", value=date.today(), key="epi_dt_fim")
         etipo = ef3.selectbox("Tipo", ["TODOS", "ENTRADA", "SAIDA"], key="epi_tipo_f")
 
-        movs_epi = listar_movimentacoes_epi(obra_filtro_id, edt_ini.isoformat(), edt_fim.isoformat(), etipo, empresa_id=empresa_ativa_id)
+        movs_epi = listar_movimentacoes_epi(obra_id_atual, edt_ini.isoformat(), edt_fim.isoformat(), etipo, empresa_id=emp_id_atual)
         if movs_epi:
             df_epi = pd.DataFrame(movs_epi)
             qtd_epi_soma, val_epi_soma = _resumo_movimentacoes_seguro(df_epi)
@@ -1722,9 +1668,9 @@ elif pagina == "Controle de EPIs":
             st.info("Nenhuma movimentação de EPI encontrada no período.")
 
 
-# ===================== 5. EQUIPAMENTOS E FERRAMENTAS =====================
-elif pagina == "Equipamentos e Ferramentas":
-    eqps = listar_equipamentos(obra_filtro_id, empresa_id=empresa_ativa_id)
+@st.fragment
+def _render_equipamentos_ferramentas(obra_id_atual: int | None, emp_id_atual: int | None) -> None:
+    eqps = listar_equipamentos(obra_id_atual, empresa_id=emp_id_atual)
     total_eq = sum(int(e["quantidade_total"]) for e in eqps)
     disp_eq = sum(int(e["quantidade_disponivel"]) for e in eqps)
     uso_eq = sum(int(e["quantidade_em_uso"]) for e in eqps)
@@ -1737,14 +1683,18 @@ elif pagina == "Equipamentos e Ferramentas":
         ("Em Uso nas Frentes", str(uso_eq)),
     ])
 
-    q1, q2, q3, q4 = st.tabs([
-        "Inventário",
-        "Cadastrar / Valor",
-        "Entrega e Devolução",
-        "Histórico",
-    ])
+    eq_sub = render_subnav(
+        "Seção Equipamentos e Ferramentas",
+        [
+            "Inventário",
+            "Cadastrar / Valor",
+            "Entrega e Devolução",
+            "Histórico",
+        ],
+        key="nav_sub_equipamentos",
+    )
 
-    with q1:
+    if eq_sub == "Inventário":
         if eqps:
             df_eq = pd.DataFrame(eqps)[
                 ["obra_nome", "codigo", "nome", "categoria", "quantidade_total", "quantidade_disponivel", "quantidade_em_uso", "valor_unitario", "valor_total"]
@@ -1757,7 +1707,7 @@ elif pagina == "Equipamentos e Ferramentas":
         else:
             st.info("Nenhum equipamento cadastrado.")
 
-    with q2:
+    elif eq_sub == "Cadastrar / Valor":
         col_eq1, col_eq2 = st.columns(2)
         with col_eq1:
             st.subheader("Novo Equipamento / Ferramenta")
@@ -1804,7 +1754,7 @@ elif pagina == "Equipamentos e Ferramentas":
             else:
                 st.info("Cadastre equipamentos para atualizar valores.")
 
-    with q3:
+    elif eq_sub == "Entrega e Devolução":
         col_ent, col_dev = st.columns(2)
         with col_ent:
             st.subheader("Entregar (Empréstimo)")
@@ -1831,7 +1781,7 @@ elif pagina == "Equipamentos e Ferramentas":
 
         with col_dev:
             st.subheader("Registrar Devolução")
-            em_uso = listar_movimentacoes_equipamentos(obra_filtro_id, status="EM USO", empresa_id=empresa_ativa_id)
+            em_uso = listar_movimentacoes_equipamentos(obra_id_atual, status="EM USO", empresa_id=emp_id_atual)
             if em_uso:
                 op_dev = {
                     f"#{m['id']} | {m['equipamento_nome']} (x{m['quantidade']}) — {m['colaborador_nome']} ({str(m['data_entrega'])[:10]})": m["id"]
@@ -1850,14 +1800,14 @@ elif pagina == "Equipamentos e Ferramentas":
             else:
                 st.success("Nenhum equipamento pendente de devolução.")
 
-    with q4:
+    elif eq_sub == "Histórico":
         st.subheader("Histórico de Entregas e Devoluções")
         hf1, hf2, hf3 = st.columns(3)
         hdt_ini = hf1.date_input("Data Inicial", value=date.today() - timedelta(days=30), key="eq_dt_ini")
         hdt_fim = hf2.date_input("Data Final", value=date.today(), key="eq_dt_fim")
         st_f = hf3.selectbox("Status", ["TODOS", "EM USO", "DEVOLVIDO"], key="eq_status_f")
 
-        hist_eq = listar_movimentacoes_equipamentos(obra_filtro_id, status=st_f, empresa_id=empresa_ativa_id)
+        hist_eq = listar_movimentacoes_equipamentos(obra_id_atual, status=st_f, empresa_id=emp_id_atual)
         if hist_eq:
             df_heq_base = pd.DataFrame(hist_eq)
             df_heq = _filtrar_df_por_data(df_heq_base, hdt_ini, hdt_fim)
@@ -1880,9 +1830,9 @@ elif pagina == "Equipamentos e Ferramentas":
             st.info("Nenhuma movimentação registrada.")
 
 
-# ===================== 6. COLABORADORES =====================
-elif pagina == "Colaboradores":
-    colabs = listar_colaboradores(obra_filtro_id, empresa_id=empresa_ativa_id)
+@st.fragment
+def _render_colaboradores(obra_id_atual: int | None, emp_id_atual: int | None) -> None:
+    colabs = listar_colaboradores(obra_id_atual, empresa_id=emp_id_atual)
     funcoes_distintas = len({c["funcao"].strip().upper() for c in colabs})
 
     render_kpi_cards([
@@ -1915,11 +1865,140 @@ elif pagina == "Colaboradores":
             st.info("Nenhum colaborador cadastrado.")
 
 
+st.markdown(
+    f"""
+    <div class="vipetro-header">
+        <h1>{pagina}</h1>
+        <p>Escopo: {subtitulo_unidade} • Operador: {user['nome']}</p>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
+
+# ===================== 0. PAINEL SAAS (SUPER ADMIN) =====================
+if pagina == "Painel SaaS (Empresas)" and user["perfil"] == "super_admin":
+    empresas = listar_empresas()
+    todas_obras = listar_obras()
+    todos_users = listar_usuarios()
+
+    render_kpi_cards([
+        ("Empresas Cadastradas", str(len(empresas)), "Clientes ativos e inativos", True),
+        ("Obras Ativas na Plataforma", str(len(todas_obras)), "Total em todas as empresas", False),
+        ("Usuários Totais", str(len(todos_users)), "Masters, Obras e Devs", False),
+    ])
+
+    dev_sub = render_subnav(
+        "Seção Painel SaaS",
+        [
+            "Empresas Clientes",
+            "Nova Empresa + Master",
+            "Status / Bloqueio de Acesso",
+        ],
+        key="nav_sub_painel_saas",
+    )
+
+    if dev_sub == "Empresas Clientes":
+        if empresas:
+            df_emp = pd.DataFrame(empresas)[["id", "nome", "cnpj", "plano", "ativa", "total_obras", "total_usuarios", "criado_em"]]
+            df_emp["ativa"] = df_emp["ativa"].map({1: "ATIVA", 0: "BLOQUEADA"})
+            df_emp.columns = ["ID", "Empresa", "CNPJ", "Plano", "Status", "Obras", "Usuários", "Criado em"]
+            st.dataframe(df_emp, use_container_width=True, hide_index=True)
+        else:
+            st.info("Nenhuma empresa cadastrada.")
+
+    elif dev_sub == "Nova Empresa + Master":
+        st.subheader("Cadastrar Nova Empresa Cliente")
+        with st.form("form_nova_empresa_saas"):
+            c1, c2, c3 = st.columns([2, 1, 1])
+            nome_emp = c1.text_input("Nome da Empresa", placeholder="Ex: Construtora Alfa Ltda")
+            cnpj_emp = c2.text_input("CNPJ", placeholder="00.000.000/0001-00")
+            plano_emp = c3.selectbox("Plano", ["STARTER", "PROFISSIONAL", "ENTERPRISE"])
+
+            st.markdown("**Acesso Inicial do Gestor Master da Empresa**")
+            u1, u2, u3 = st.columns(3)
+            nome_m = u1.text_input("Nome do Gestor Master", placeholder="Ex: João Diretor")
+            login_m = u2.text_input("Login Master", placeholder="Ex: alfa_master")
+            senha_m = u3.text_input("Senha Inicial", type="password", value="123456")
+
+            if st.form_submit_button("Criar Empresa e Login Master", type="primary"):
+                try:
+                    nova_emp_id = criar_empresa(nome_emp, cnpj_emp, plano_emp)
+                    if nome_m.strip() and login_m.strip() and senha_m.strip():
+                        criar_usuario(nome_m, login_m, senha_m, "master", empresa_id=nova_emp_id)
+                    st.success(f"Empresa '{nome_emp}' criada com sucesso!")
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Erro: {e}")
+
+    elif dev_sub == "Status / Bloqueio de Acesso":
+        col_st1, col_st2 = st.columns(2)
+        with col_st1:
+            st.subheader("Ativar / Bloquear Empresa")
+            if empresas:
+                op_st = {f"{e['nome']} ({'ATIVA' if e['ativa'] else 'BLOQUEADA'})": e for e in empresas}
+                sel_st = st.selectbox("Selecione a empresa", list(op_st.keys()))
+                emp_obj = op_st[sel_st]
+                novo_status = st.radio("Definir Status", ["ATIVA", "BLOQUEADA"], index=0 if emp_obj["ativa"] else 1, horizontal=True)
+                if st.button("Salvar Status da Empresa", type="primary"):
+                    alternar_status_empresa(emp_obj["id"], novo_status == "ATIVA")
+                    st.success("Status atualizado!")
+                    st.rerun()
+
+        with col_st2:
+            st.subheader("Excluir Empresa Permanentemente")
+            if empresas:
+                op_del_e = {f"{e['id']} - {e['nome']}": e["id"] for e in empresas}
+                sel_del_e = st.selectbox("Empresa para excluir", list(op_del_e.keys()))
+                conf_del_e = st.checkbox("Confirmo excluir esta empresa, suas obras, estoques e usuários.")
+                if st.button("Excluir Empresa", disabled=not conf_del_e):
+                    try:
+                        excluir_empresa(op_del_e[sel_del_e])
+                        st.success("Empresa removida!")
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Erro: {e}")
+
+
+# ===================== 1. DASHBOARD GERENCIAL =====================
+elif pagina == "Dashboard Gerencial":
+    _render_dashboard_gerencial(obra_filtro_id, empresa_ativa_id)
+
+
+# ===================== 2. MATERIAIS E ESTOQUE =====================
+elif pagina == "Materiais e Estoque":
+    _render_materiais_estoque(obra_filtro_id, empresa_ativa_id)
+
+
+# ===================== 3. CUSTOS E PATRIMÔNIO (GERAL E POR OBRA) =====================
+elif pagina == "Custos e Patrimônio":
+    _render_custos_patrimonio(obra_filtro_id, empresa_ativa_id)
+
+
+# ===================== 4. CONTROLE DE EPIs =====================
+elif pagina == "Controle de EPIs":
+    _render_controle_epis(obra_filtro_id, empresa_ativa_id)
+
+
+# ===================== 5. EQUIPAMENTOS E FERRAMENTAS =====================
+elif pagina == "Equipamentos e Ferramentas":
+    _render_equipamentos_ferramentas(obra_filtro_id, empresa_ativa_id)
+
+
+# ===================== 6. COLABORADORES =====================
+elif pagina == "Colaboradores":
+    _render_colaboradores(obra_filtro_id, empresa_ativa_id)
+
+
 # ===================== 7. OBRAS E ACESSOS (MASTER / SUPER ADMIN) =====================
 elif pagina == "Obras e Acessos" and user["perfil"] in ("master", "super_admin"):
-    o_aba1, o_aba2 = st.tabs(["Gerenciar Obras", "Gerenciar Logins"])
+    oa_sub = render_subnav(
+        "Seção Obras e Acessos",
+        ["Gerenciar Obras", "Gerenciar Logins"],
+        key="nav_sub_obras_acessos",
+    )
 
-    with o_aba1:
+    if oa_sub == "Gerenciar Obras":
         col1, col2 = st.columns(2)
         with col1:
             st.subheader("Nova Obra")
@@ -1969,7 +2048,7 @@ elif pagina == "Obras e Acessos" and user["perfil"] in ("master", "super_admin")
         if obras_df:
             st.dataframe(pd.DataFrame(obras_df), use_container_width=True, hide_index=True)
 
-    with o_aba2:
+    elif oa_sub == "Gerenciar Logins":
         col1, col2 = st.columns(2)
         with col1:
             st.subheader("Criar Novo Login")

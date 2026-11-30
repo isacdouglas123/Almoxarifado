@@ -2,10 +2,15 @@ import hashlib
 import os
 import re
 import sqlite3
+import time
 from pathlib import Path
 
 BASE_DIR = Path.cwd()
 DB_PATH = BASE_DIR / "obracontrol_saas.db"
+
+_FALLBACK_POOLS: dict[str, object] = {}
+_CONN_LAST_USED: dict[int, float] = {}
+_IDLE_CHECK_SECONDS = 45.0
 
 
 def _obter_database_url() -> str | None:
@@ -20,6 +25,41 @@ def _obter_database_url() -> str | None:
     except Exception:
         pass
     return None
+
+
+def _criar_pool_postgres(database_url: str):
+    import psycopg2.pool
+    from psycopg2.extras import DictCursor
+
+    kwargs = {
+        "cursor_factory": DictCursor,
+        "connect_timeout": 10,
+    }
+    if "sslmode=" not in database_url:
+        kwargs["sslmode"] = "require"
+    return psycopg2.pool.ThreadedConnectionPool(
+        minconn=1,
+        maxconn=5,
+        dsn=database_url,
+        **kwargs,
+    )
+
+
+def _obter_pool_postgres(database_url: str):
+    try:
+        import streamlit as st
+
+        @st.cache_resource(show_spinner=False)
+        def _pool_cacheado(url: str):
+            return _criar_pool_postgres(url)
+
+        return _pool_cacheado(database_url)
+    except Exception:
+        pool = _FALLBACK_POOLS.get(database_url)
+        if pool is None:
+            pool = _criar_pool_postgres(database_url)
+            _FALLBACK_POOLS[database_url] = pool
+        return pool
 
 
 def _substituir_parametros_pg(sql: str) -> str:
@@ -129,8 +169,9 @@ class _PostgresCursorWrapper:
 class _PostgresConnectionWrapper:
     is_postgres = True
 
-    def __init__(self, raw_conn):
+    def __init__(self, raw_conn, pool=None):
         self._conn = raw_conn
+        self._pool = pool
 
     def cursor(self):
         return _PostgresCursorWrapper(self._conn.cursor())
@@ -147,23 +188,65 @@ class _PostgresConnectionWrapper:
         self._conn.rollback()
 
     def close(self):
-        self._conn.close()
+        if self._conn is None:
+            return
+        if self._pool is not None:
+            conn_id = id(self._conn)
+            try:
+                if getattr(self._conn, "closed", 0) == 0:
+                    self._conn.rollback()
+                    _CONN_LAST_USED[conn_id] = time.monotonic()
+                    self._pool.putconn(self._conn)
+                else:
+                    _CONN_LAST_USED.pop(conn_id, None)
+                    self._pool.putconn(self._conn, close=True)
+            except Exception:
+                _CONN_LAST_USED.pop(conn_id, None)
+                try:
+                    self._pool.putconn(self._conn, close=True)
+                except Exception:
+                    pass
+            finally:
+                self._conn = None
+        else:
+            self._conn.close()
+            self._conn = None
 
 
 def conectar():
     database_url = _obter_database_url()
     if database_url:
-        import psycopg2
-        from psycopg2.extras import DictCursor
+        pool = _obter_pool_postgres(database_url)
+        raw_conn = pool.getconn()
+        conn_id = id(raw_conn)
+        agora = time.monotonic()
 
-        kwargs = {"cursor_factory": DictCursor, "connect_timeout": 10}
-        if "sslmode=" not in database_url:
-            kwargs["sslmode"] = "require"
-        raw_conn = psycopg2.connect(database_url, **kwargs)
-        return _PostgresConnectionWrapper(raw_conn)
+        if getattr(raw_conn, "closed", 0) != 0:
+            _CONN_LAST_USED.pop(conn_id, None)
+            try:
+                pool.putconn(raw_conn, close=True)
+            except Exception:
+                pass
+            raw_conn = pool.getconn()
+        elif agora - _CONN_LAST_USED.get(conn_id, 0.0) > _IDLE_CHECK_SECONDS:
+            try:
+                with raw_conn.cursor() as cur:
+                    cur.execute("SELECT 1")
+                raw_conn.commit()
+            except Exception:
+                _CONN_LAST_USED.pop(conn_id, None)
+                try:
+                    pool.putconn(raw_conn, close=True)
+                except Exception:
+                    pass
+                raw_conn = pool.getconn()
+
+        return _PostgresConnectionWrapper(raw_conn, pool=pool)
 
     conn = sqlite3.connect(DB_PATH, check_same_thread=False, timeout=10)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode = WAL;")
+    conn.execute("PRAGMA synchronous = NORMAL;")
     conn.execute("PRAGMA foreign_keys = ON;")
     return conn
 
