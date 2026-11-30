@@ -14,6 +14,7 @@ from PIL import Image, ImageChops
 from regras import (
     ajustar_estoque_material,
     alternar_status_empresa,
+    atualizar_dados_equipamento,
     atualizar_valor_equipamento,
     autenticar_usuario,
     cadastrar_colaborador,
@@ -31,10 +32,12 @@ from regras import (
     excluir_material,
     excluir_obra,
     excluir_usuario,
+    listar_auditoria,
     listar_colaboradores,
     listar_empresas,
     listar_epis,
     listar_equipamentos,
+    listar_equipamentos_quebrados,
     listar_materiais,
     listar_movimentacoes_epi,
     listar_movimentacoes_equipamentos,
@@ -43,7 +46,9 @@ from regras import (
     listar_usuarios,
     movimentar_material,
     obter_alertas,
+    registrar_equipamento_quebrado,
     resumo_financeiro_completo,
+    retornar_equipamento_quebrado,
     vincular_epi_funcao,
 )
 from email_utils import EmailNaoConfigurado, enviar_solicitacao_implantacao
@@ -204,7 +209,7 @@ def _filtrar_df_por_data(df: pd.DataFrame, dt_ini: date, dt_fim: date) -> pd.Dat
         return df
 
     col_data = None
-    prioridades = ("data_entrega", "data", "criado_em", "data_movimentacao", "data_devolucao")
+    prioridades = ("data_entrega", "data_ocorrencia", "data", "criado_em", "data_movimentacao", "data_devolucao")
     cols_lower = {str(c).strip().lower(): c for c in df.columns}
     for chave in prioridades:
         if chave in cols_lower:
@@ -704,7 +709,7 @@ def tela_landing_e_login():
             <div id="ferramentas" class="feature-card">
                 <div class="feature-icon">03 • PATRIMÔNIO</div>
                 <h3>Equipamentos e Ferramentas</h3>
-                <p>Gestão de cautelas (empréstimo e devolução), rastreamento de quem está com cada ferramenta em tempo real e cálculo do valor patrimonial.</p>
+                <p>Gestão de cautelas (empréstimo e devolução), rastreamento de equipamentos próprios e alugados, controle de quebras e cálculo patrimonial.</p>
             </div>
             """,
             unsafe_allow_html=True,
@@ -819,7 +824,6 @@ st.markdown(
     .stAppDeployButton, #MainMenu, footer { display: none !important; }
     .stApp { background-color: #F4F7FB; }
 
-    /* BARRA LATERAL AZUL ESCURO (#06173A) */
     section[data-testid="stSidebar"] {
         background-color: #06173A !important;
         border-right: 1px solid #14305C !important;
@@ -1195,6 +1199,7 @@ def _render_dashboard_gerencial(obra_id_atual: int | None, emp_id_atual: int | N
     alertas = obter_alertas(obra_id_atual, empresa_id=emp_id_atual)
     fin = resumo_financeiro_completo(obra_id_atual, empresa_id=emp_id_atual)
     eqps = listar_movimentacoes_equipamentos(obra_id_atual, status="EM USO", empresa_id=emp_id_atual)
+    quebrados_abertos = listar_equipamentos_quebrados(obra_id_atual, status="QUEBRADO", empresa_id=emp_id_atual)
 
     st.markdown('<div class="section-label">Patrimônio e Estoque Atual (Quanto Tenho Agora)</div>', unsafe_allow_html=True)
     render_kpi_cards([
@@ -1217,6 +1222,7 @@ def _render_dashboard_gerencial(obra_id_atual: int | None, emp_id_atual: int | N
         ("Materiais Críticos", str(len(alertas["materiais_criticos"]))),
         ("EPIs Vencidos", str(len(alertas["epis_vencidos"]))),
         ("Equipamentos em Uso", str(len(eqps))),
+        ("Equipamentos Quebrados", str(sum(int(q["quantidade"]) for q in quebrados_abertos))),
     ])
 
     st.subheader("Alertas Ativos")
@@ -1291,16 +1297,17 @@ def _render_materiais_estoque(obra_id_atual: int | None, emp_id_atual: int | Non
         col_cad, col_exc = st.columns(2)
         with col_cad:
             st.subheader("Novo Material")
+            st.caption("Apenas Código e Nome são obrigatórios. Quantidade e Valor Unitário podem ficar em 0.")
             obra_id_cad = selecionar_obra_acao("mat_cad_obra")
             with st.form("form_cad_mat"):
-                codigo = st.text_input("Código", placeholder="Ex: MAT-010")
-                nome = st.text_input("Nome do Material")
-                categoria = st.text_input("Categoria", placeholder="Civil, Elétrica, Solda...")
+                codigo = st.text_input("Código *", placeholder="Ex: MAT-010")
+                nome = st.text_input("Nome do Material *")
+                categoria = st.text_input("Categoria (opcional)", placeholder="Civil, Elétrica, Solda...")
                 unidade = st.text_input("Unidade", value="UN")
                 c_a, c_b, c_c = st.columns(3)
-                qtd_ini = c_a.number_input("Qtd. Inicial", min_value=0.0, step=1.0)
-                est_min = c_b.number_input("Est. Mínimo", min_value=0.0, step=1.0)
-                val_unit = c_c.number_input("Valor Unit. (R$)", min_value=0.0, step=0.50, format="%.2f")
+                qtd_ini = c_a.number_input("Qtd. Inicial (opcional)", min_value=0.0, value=0.0, step=1.0)
+                est_min = c_b.number_input("Est. Mínimo (opcional)", min_value=0.0, value=0.0, step=1.0)
+                val_unit = c_c.number_input("Valor Unit. (R$) (opcional)", min_value=0.0, value=0.0, step=0.50, format="%.2f")
                 if st.form_submit_button("Cadastrar Material", type="primary"):
                     try:
                         cadastrar_material(
@@ -1586,10 +1593,10 @@ def _render_custos_patrimonio(obra_id_atual: int | None, emp_id_atual: int | Non
         ranking_eqp = fin["equipamentos_ranking"]
         if ranking_eqp:
             df_fin_eqp = pd.DataFrame(ranking_eqp)[
-                ["obra_nome", "codigo", "nome", "categoria", "quantidade_total", "quantidade_disponivel", "valor_unitario", "valor_total", "peso_percentual"]
+                ["obra_nome", "codigo", "nome", "propriedade", "categoria", "quantidade_total", "quantidade_disponivel", "valor_unitario", "valor_total", "peso_percentual"]
             ]
             df_fin_eqp.columns = [
-                "Obra", "Código", "Equipamento", "Categoria", "Qtd. Total", "Disponível",
+                "Obra", "Código", "Equipamento", "Condição", "Categoria", "Qtd. Total", "Disponível",
                 "Valor Unit. (R$)", "Valor Total (R$)", "Peso no Patrimônio (%)",
             ]
             df_fin_eqp["Peso no Patrimônio (%)"] = df_fin_eqp["Peso no Patrimônio (%)"].round(2)
@@ -1773,21 +1780,24 @@ def _render_equipamentos_ferramentas(obra_id_atual: int | None, emp_id_atual: in
     total_eq = sum(int(e["quantidade_total"]) for e in eqps)
     disp_eq = sum(int(e["quantidade_disponivel"]) for e in eqps)
     uso_eq = sum(int(e["quantidade_em_uso"]) for e in eqps)
+    queb_eq = sum(int(e.get("quantidade_quebrada_safe", 0)) for e in eqps)
+    alugados_itens = sum(1 for e in eqps if int(e.get("eh_alugado") or 0) == 1)
     valor_patrimonio_eq = sum(float(e["valor_total"] or 0) for e in eqps)
 
     render_kpi_cards([
-        ("Valor Patrimonial Total", formatar_moeda(valor_patrimonio_eq)),
+        ("Valor Patrimonial Total", formatar_moeda(valor_patrimonio_eq), f"{alugados_itens} item(ns) alugado(s)"),
         ("Patrimônio Total (Unid.)", str(total_eq)),
-        ("Disponíveis no Almoxarifado", str(disp_eq)),
-        ("Em Uso nas Frentes", str(uso_eq)),
+        ("Disponíveis", str(disp_eq)),
+        ("Em Uso / Quebrados", f"{uso_eq} uso • {queb_eq} quebr."),
     ])
 
     eq_sub = render_subnav(
         "Seção Equipamentos e Ferramentas",
         [
             "Inventário",
-            "Cadastrar / Valor",
+            "Cadastrar / Editar",
             "Entrega e Devolução",
+            "Quebrados / Retorno",
             "Histórico",
         ],
         key="nav_sub_equipamentos",
@@ -1795,63 +1805,180 @@ def _render_equipamentos_ferramentas(obra_id_atual: int | None, emp_id_atual: in
 
     if eq_sub == "Inventário":
         if eqps:
-            df_eq = pd.DataFrame(eqps)[
-                ["obra_nome", "codigo", "nome", "categoria", "quantidade_total", "quantidade_disponivel", "quantidade_em_uso", "valor_unitario", "valor_total"]
-            ]
-            df_eq.columns = [
-                "Obra", "Código", "Equipamento", "Categoria", "Total",
-                "Disponível", "Em Uso", "Valor Unit. (R$)", "Valor Total (R$)",
-            ]
-            st.dataframe(df_eq, use_container_width=True, hide_index=True)
+            filtro_prop = st.radio(
+                "Filtrar por Condição:",
+                ["Todos", "Apenas Próprios", "Apenas Alugados"],
+                horizontal=True,
+                key="filtro_prop_inv",
+            )
+            eqps_filtrados = eqps
+            if filtro_prop == "Apenas Próprios":
+                eqps_filtrados = [e for e in eqps if int(e.get("eh_alugado") or 0) == 0]
+            elif filtro_prop == "Apenas Alugados":
+                eqps_filtrados = [e for e in eqps if int(e.get("eh_alugado") or 0) == 1]
+
+            if eqps_filtrados:
+                df_eq = pd.DataFrame(eqps_filtrados)
+                df_eq["condicao_badge"] = df_eq["eh_alugado"].apply(
+                    lambda x: "🟠 ALUGADO" if int(x or 0) == 1 else "🔵 PRÓPRIO"
+                )
+                df_eq["locadora_fmt"] = df_eq.apply(
+                    lambda r: (r["locadora"] or "-") if int(r.get("eh_alugado") or 0) == 1 else "-",
+                    axis=1,
+                )
+                df_eq["prev_dev_fmt"] = df_eq.apply(
+                    lambda r: (r["previsao_devolucao"] or "-") if int(r.get("eh_alugado") or 0) == 1 else "-",
+                    axis=1,
+                )
+                df_view = df_eq[
+                    [
+                        "obra_nome",
+                        "codigo",
+                        "nome",
+                        "condicao_badge",
+                        "locadora_fmt",
+                        "prev_dev_fmt",
+                        "categoria",
+                        "quantidade_total",
+                        "quantidade_disponivel",
+                        "quantidade_em_uso",
+                        "quantidade_quebrada_safe",
+                        "valor_unitario",
+                        "valor_total",
+                    ]
+                ]
+                df_view.columns = [
+                    "Obra",
+                    "Código",
+                    "Equipamento",
+                    "Condição",
+                    "Locadora",
+                    "Prev. Devolução",
+                    "Categoria",
+                    "Total",
+                    "Disponível",
+                    "Em Uso",
+                    "Quebrados",
+                    "Valor Unit. (R$)",
+                    "Valor Total (R$)",
+                ]
+                st.dataframe(df_view, use_container_width=True, hide_index=True)
+            else:
+                st.info("Nenhum equipamento encontrado para este filtro.")
         else:
             st.info("Nenhum equipamento cadastrado.")
 
-    elif eq_sub == "Cadastrar / Valor":
+    elif eq_sub == "Cadastrar / Editar":
         col_eq1, col_eq2 = st.columns(2)
         with col_eq1:
             st.subheader("Novo Equipamento / Ferramenta")
+            st.caption("Apenas Código e Nome são obrigatórios. Quantidade Total e Valor Unitário podem ficar em 0.")
             obra_id_eq = selecionar_obra_acao("eq_cad_obra")
+            tipo_prop_cad = st.radio(
+                "Tipo de Equipamento",
+                ["🔵 Próprio", "🟠 Alugado"],
+                horizontal=True,
+                key="eq_cad_tipo_prop",
+            )
+            eh_alugado_cad = tipo_prop_cad == "🟠 Alugado"
+
             with st.form("form_cad_eq"):
-                cod = st.text_input("Código / Patrimônio", placeholder="EQP-001")
-                nome = st.text_input("Nome do Equipamento/Ferramenta")
-                cat = st.text_input("Categoria", placeholder="Elétrica, Manual, Medição...")
+                cod = st.text_input("Código / Patrimônio *", placeholder="EQP-001")
+                nome = st.text_input("Nome do Equipamento/Ferramenta *")
+                cat = st.text_input("Categoria (opcional)", placeholder="Elétrica, Manual, Medição...")
                 c_q1, c_q2 = st.columns(2)
-                qtd = c_q1.number_input("Quantidade Total", min_value=1, value=1)
-                val_u_eq = c_q2.number_input("Valor Unitário (R$)", min_value=0.0, step=1.0, format="%.2f")
+                qtd = c_q1.number_input("Quantidade Total (opcional)", min_value=0, value=0, step=1)
+                val_u_eq = c_q2.number_input("Valor Unitário (R$) (opcional)", min_value=0.0, value=0.0, step=1.0, format="%.2f")
+
+                locadora_cad = ""
+                prev_dev_cad = ""
+                val_loc_cad = 0.0
+                if eh_alugado_cad:
+                    st.markdown("**Dados da Locação (Opcional)**")
+                    locadora_cad = st.text_input("Fornecedor / Locadora", placeholder="Ex: Casa do Construtor")
+                    c_l1, c_l2 = st.columns(2)
+                    prev_dev_dt = c_l1.date_input("Previsão de Devolução", value=date.today() + timedelta(days=30), key="eq_cad_prev")
+                    prev_dev_cad = prev_dev_dt.isoformat()
+                    val_loc_cad = c_l2.number_input("Valor Locação (R$)", min_value=0.0, value=0.0, step=10.0, format="%.2f")
+
                 if st.form_submit_button("Cadastrar", type="primary"):
                     try:
-                        cadastrar_equipamento(obra_id_eq, cod, nome, cat, qtd, val_u_eq)
-                        st.success("Equipamento cadastrado!")
+                        cadastrar_equipamento(
+                            obra_id=obra_id_eq,
+                            codigo=cod,
+                            nome=nome,
+                            categoria=cat,
+                            quantidade_total=qtd,
+                            valor_unitario=val_u_eq,
+                            eh_alugado=eh_alugado_cad,
+                            locadora=locadora_cad,
+                            previsao_devolucao=prev_dev_cad,
+                            valor_locacao=val_loc_cad,
+                        )
+                        st.success("Equipamento cadastrado com sucesso!")
                         st.rerun()
                     except Exception as e:
                         st.error(f"Erro: {e}")
 
         with col_eq2:
-            st.subheader("Atualizar Valor Unitário")
+            st.subheader("Editar Valor / Condição (Próprio ou Alugado)")
             if eqps:
                 op_val_eq = {
-                    f"{e['obra_nome']} | {e['codigo']} - {e['nome']} (Atual: {formatar_moeda(e['valor_unitario'])})": e
+                    f"{e['obra_nome']} | {e['codigo']} - {e['nome']} [{e['propriedade']}]": e
                     for e in eqps
                 }
-                eq_v_label = st.selectbox("Selecione o equipamento", list(op_val_eq.keys()))
+                eq_v_label = st.selectbox("Selecione o equipamento", list(op_val_eq.keys()), key="eq_edit_sel")
                 eq_v_sel = op_val_eq[eq_v_label]
+
+                idx_prop_edit = 1 if int(eq_v_sel.get("eh_alugado") or 0) == 1 else 0
+                tipo_prop_edit = st.radio(
+                    "Condição do Equipamento",
+                    ["🔵 Próprio", "🟠 Alugado"],
+                    index=idx_prop_edit,
+                    horizontal=True,
+                    key=f"eq_edit_prop_{eq_v_sel['id']}",
+                )
+                eh_alugado_edit = tipo_prop_edit == "🟠 Alugado"
+
                 with st.form("form_att_val_eq"):
                     novo_v_eq = st.number_input(
-                        "Novo Valor Unitário (R$)",
+                        "Valor Unitário (R$)",
                         min_value=0.0,
                         value=float(eq_v_sel["valor_unitario"] or 0.0),
                         step=1.0,
                         format="%.2f",
                     )
-                    if st.form_submit_button("Salvar Novo Valor", type="primary"):
+                    loc_edit = ""
+                    prev_edit = ""
+                    vloc_edit = 0.0
+                    if eh_alugado_edit:
+                        loc_edit = st.text_input("Fornecedor / Locadora", value=eq_v_sel.get("locadora") or "")
+                        c_ed1, c_ed2 = st.columns(2)
+                        prev_edit = c_ed1.text_input("Previsão Devolução (AAAA-MM-DD)", value=eq_v_sel.get("previsao_devolucao") or "")
+                        vloc_edit = c_ed2.number_input(
+                            "Valor Locação (R$)",
+                            min_value=0.0,
+                            value=float(eq_v_sel.get("valor_locacao") or 0.0),
+                            step=10.0,
+                            format="%.2f",
+                        )
+
+                    if st.form_submit_button("Salvar Alterações", type="primary"):
                         try:
-                            atualizar_valor_equipamento(eq_v_sel["id"], novo_v_eq)
-                            st.success("Valor unitário atualizado!")
+                            atualizar_dados_equipamento(
+                                equipamento_id=eq_v_sel["id"],
+                                novo_valor=novo_v_eq,
+                                eh_alugado=eh_alugado_edit,
+                                locadora=loc_edit,
+                                previsao_devolucao=prev_edit,
+                                valor_locacao=vloc_edit,
+                            )
+                            st.success("Equipamento atualizado com sucesso!")
                             st.rerun()
                         except Exception as e:
                             st.error(f"Erro: {e}")
             else:
-                st.info("Cadastre equipamentos para atualizar valores.")
+                st.info("Cadastre equipamentos para editar.")
 
     elif eq_sub == "Entrega e Devolução":
         col_ent, col_dev = st.columns(2)
@@ -1861,7 +1988,10 @@ def _render_equipamentos_ferramentas(obra_id_atual: int | None, emp_id_atual: in
             eqs_disp = [e for e in listar_equipamentos(obra_id_em) if e["quantidade_disponivel"] > 0] if obra_id_em else []
             colabs_eq = listar_colaboradores(obra_id_em) if obra_id_em else []
             if eqs_disp and colabs_eq:
-                op_eq = {f"{e['codigo']} - {e['nome']} (Disp: {e['quantidade_disponivel']})": e["id"] for e in eqs_disp}
+                op_eq = {
+                    f"{e['codigo']} - {e['nome']} [{e['propriedade']}] (Disp: {e['quantidade_disponivel']})": e["id"]
+                    for e in eqs_disp
+                }
                 op_cl = {f"{c['matricula']} - {c['nome']}": c["id"] for c in colabs_eq}
                 with st.form("form_ent_eq"):
                     eq_s = st.selectbox("Equipamento", list(op_eq.keys()))
@@ -1883,7 +2013,7 @@ def _render_equipamentos_ferramentas(obra_id_atual: int | None, emp_id_atual: in
             em_uso = listar_movimentacoes_equipamentos(obra_id_atual, status="EM USO", empresa_id=emp_id_atual)
             if em_uso:
                 op_dev = {
-                    f"#{m['id']} | {m['equipamento_nome']} (x{m['quantidade']}) — {m['colaborador_nome']} ({str(m['data_entrega'])[:10]})": m["id"]
+                    f"#{m['id']} | {m['equipamento_nome']} [{m['propriedade']}] (x{m['quantidade']}) — {m['colaborador_nome']} ({str(m['data_entrega'])[:10]})": m["id"]
                     for m in em_uso
                 }
                 with st.form("form_dev_eq"):
@@ -1898,6 +2028,110 @@ def _render_equipamentos_ferramentas(obra_id_atual: int | None, emp_id_atual: in
                             st.error(f"Erro: {e}")
             else:
                 st.success("Nenhum equipamento pendente de devolução.")
+
+    elif eq_sub == "Quebrados / Retorno":
+        col_q1, col_q2 = st.columns(2)
+        with col_q1:
+            st.subheader("Marcar Equipamento como Quebrado")
+            obra_id_q = selecionar_obra_acao("eq_queb_obra")
+            eqs_disp_q = [e for e in listar_equipamentos(obra_id_q) if int(e["quantidade_disponivel"]) > 0] if obra_id_q else []
+            if eqs_disp_q:
+                op_eq_q = {
+                    f"{e['codigo']} - {e['nome']} [{e['propriedade']}] (Disp: {e['quantidade_disponivel']})": e
+                    for e in eqs_disp_q
+                }
+                eq_q_label = st.selectbox("Equipamento", list(op_eq_q.keys()), key="sel_eq_quebrar")
+                eq_q_obj = op_eq_q[eq_q_label]
+                with st.form("form_marcar_quebrado"):
+                    qtd_q = st.number_input(
+                        "Quantidade Quebrada",
+                        min_value=1,
+                        max_value=int(eq_q_obj["quantidade_disponivel"]),
+                        value=1,
+                        step=1,
+                    )
+                    motivo_q = st.text_input("Defeito / Observação", placeholder="Ex: Cabo rompido, motor queimado...")
+                    if st.form_submit_button("Confirmar Quebrado", type="primary"):
+                        try:
+                            registrar_equipamento_quebrado(
+                                obra_id=obra_id_q,
+                                equipamento_id=eq_q_obj["id"],
+                                quantidade=int(qtd_q),
+                                motivo=motivo_q,
+                                registrado_por=user["nome"],
+                            )
+                            st.success("Equipamento marcado como quebrado e descontado do disponível!")
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"Erro: {e}")
+            else:
+                st.info("Nenhum equipamento disponível nesta obra para marcar como quebrado.")
+
+        with col_q2:
+            st.subheader("Tirar da Condição de Quebrado (Retorno)")
+            quebrados_em_aberto = listar_equipamentos_quebrados(obra_id_atual, status="QUEBRADO", empresa_id=emp_id_atual)
+            if quebrados_em_aberto:
+                op_ret = {
+                    f"#{q['id']} | {q['equipamento_codigo']} - {q['equipamento_nome']} [{q['propriedade']}] (x{q['quantidade']}) — {str(q['data_ocorrencia'])[:16]}": q["id"]
+                    for q in quebrados_em_aberto
+                }
+                with st.form("form_retornar_quebrado"):
+                    ret_sel = st.selectbox("Selecione o equipamento quebrado", list(op_ret.keys()))
+                    obs_ret = st.text_input("Observação do retorno", placeholder="Ex: Consertado na assistência / liberado para uso")
+                    if st.form_submit_button("Confirmar Retorno ao Estoque", type="primary"):
+                        try:
+                            retornar_equipamento_quebrado(
+                                quebra_id=op_ret[ret_sel],
+                                resolvido_por=user["nome"],
+                                observacao_resolucao=obs_ret,
+                            )
+                            st.success("Equipamento retirado da condição de quebrado e devolvido ao disponível!")
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"Erro: {e}")
+            else:
+                st.success("Nenhum equipamento quebrado aguardando retorno.")
+
+        st.divider()
+        st.subheader("Registro de Equipamentos Quebrados / Retornados")
+        st_q_filtro = st.selectbox("Filtrar por Situação", ["TODOS", "QUEBRADO", "RETORNADO"], key="filtro_queb_lista")
+        lista_queb = listar_equipamentos_quebrados(obra_id_atual, status=st_q_filtro, empresa_id=emp_id_atual)
+        if lista_queb:
+            df_q = pd.DataFrame(lista_queb)[
+                [
+                    "id",
+                    "obra_nome",
+                    "equipamento_codigo",
+                    "equipamento_nome",
+                    "propriedade",
+                    "quantidade",
+                    "status",
+                    "motivo",
+                    "registrado_por",
+                    "data_ocorrencia",
+                    "resolvido_por",
+                    "data_resolucao",
+                    "observacao_resolucao",
+                ]
+            ]
+            df_q.columns = [
+                "ID",
+                "Obra",
+                "Código",
+                "Equipamento",
+                "Condição",
+                "Qtd.",
+                "Status",
+                "Motivo / Defeito",
+                "Registrado Por",
+                "Data Quebra",
+                "Retorno Por",
+                "Data Retorno",
+                "Obs. Retorno",
+            ]
+            st.dataframe(df_q, use_container_width=True, hide_index=True)
+        else:
+            st.info("Nenhum registro encontrado.")
 
     elif eq_sub == "Histórico":
         st.subheader("Histórico de Entregas e Devoluções")
@@ -2042,7 +2276,14 @@ if pagina == "Painel SaaS (Empresas)" and user["perfil"] == "super_admin":
                 try:
                     nova_emp_id = criar_empresa(nome_emp, cnpj_emp, plano_emp)
                     if nome_m.strip() and login_m.strip() and senha_m.strip():
-                        criar_usuario(nome_m, login_m, senha_m, "master", empresa_id=nova_emp_id)
+                        criar_usuario(
+                            nome_m,
+                            login_m,
+                            senha_m,
+                            "master",
+                            empresa_id=nova_emp_id,
+                            responsavel=user["nome"],
+                        )
                     st.success(f"Empresa '{nome_emp}' criada com sucesso!")
                     st.rerun()
                 except Exception as e:
@@ -2111,7 +2352,11 @@ elif pagina == "Colaboradores":
 elif pagina == "Obras e Acessos" and user["perfil"] in ("master", "super_admin"):
     oa_sub = render_subnav(
         "Seção Obras e Acessos",
-        ["Gerenciar Obras", "Gerenciar Logins"],
+        [
+            "Gerenciar Obras",
+            "Gerenciar Logins",
+            "Histórico (Obras e Logins)",
+        ],
         key="nav_sub_obras_acessos",
     )
 
@@ -2138,7 +2383,7 @@ elif pagina == "Obras e Acessos" and user["perfil"] in ("master", "super_admin")
                 cid = st.text_input("Cidade")
                 if st.form_submit_button("Criar Obra", type="primary"):
                     try:
-                        criar_obra(emp_destino_id, cod, nome, cli, cid)
+                        criar_obra(emp_destino_id, cod, nome, cli, cid, responsavel=user["nome"])
                         st.success("Obra criada com sucesso!")
                         st.rerun()
                     except Exception as e:
@@ -2153,7 +2398,7 @@ elif pagina == "Obras e Acessos" and user["perfil"] in ("master", "super_admin")
                 conf_ob = st.checkbox("Confirmo que desejo excluir esta obra e todos os dados vinculados.")
                 if st.button("Excluir Obra", disabled=not conf_ob):
                     try:
-                        excluir_obra(op_ob[ob_del])
+                        excluir_obra(op_ob[ob_del], responsavel=user["nome"])
                         st.success("Obra excluída com sucesso!")
                         st.rerun()
                     except Exception as e:
@@ -2195,6 +2440,7 @@ elif pagina == "Obras e Acessos" and user["perfil"] in ("master", "super_admin")
                             perfil_u,
                             op_ou[obra_u] if (perfil_u == "obra" and obra_u) else None,
                             empresa_id=emp_u_id,
+                            responsavel=user["nome"],
                         )
                         st.success("Usuário criado!")
                         st.rerun()
@@ -2214,7 +2460,7 @@ elif pagina == "Obras e Acessos" and user["perfil"] in ("master", "super_admin")
                 conf_u_del = st.checkbox("Confirmo a exclusão permanente deste login de acesso.")
                 if st.button("Excluir Login", disabled=not conf_u_del):
                     try:
-                        excluir_usuario(op_u_del[u_del_label], user["id"])
+                        excluir_usuario(op_u_del[u_del_label], user["id"], responsavel=user["nome"])
                         st.success("Login excluído com sucesso!")
                         st.rerun()
                     except Exception as e:
@@ -2229,3 +2475,35 @@ elif pagina == "Obras e Acessos" and user["perfil"] in ("master", "super_admin")
             df_usr = pd.DataFrame(usuarios_list)[["id", "empresa_nome", "nome", "usuario", "perfil", "obra_nome"]]
             df_usr.columns = ["ID", "Empresa", "Nome", "Login", "Perfil", "Obra Vinculada"]
             st.dataframe(df_usr, use_container_width=True, hide_index=True)
+
+    elif oa_sub == "Histórico (Obras e Logins)":
+        st.subheader("Histórico de Criação e Exclusão de Obras e Logins")
+        st.caption("Exibe exclusivamente registros de criação e exclusão de obras e usuários/logins.")
+
+        cat_escolha = st.radio(
+            "Filtrar Histórico por:",
+            ["Todos", "Obras", "Logins / Usuários"],
+            horizontal=True,
+            key="filtro_auditoria_cat",
+        )
+        mapa_cat = {
+            "Todos": "TODOS",
+            "Obras": "OBRA",
+            "Logins / Usuários": "USUARIO",
+        }
+        logs = listar_auditoria(empresa_ativa_id, categoria=mapa_cat[cat_escolha])
+        if logs:
+            df_logs = pd.DataFrame(logs)
+            df_logs["categoria_fmt"] = df_logs["categoria"].map({"OBRA": "Obra", "USUARIO": "Login / Usuário"}).fillna(df_logs["categoria"])
+            df_logs["acao_fmt"] = df_logs["acao"].map({
+                "CRIADA": "🟢 CRIADA",
+                "CRIADO": "🟢 CRIADO",
+                "EXCLUIDA": "🔴 EXCLUÍDA",
+                "EXCLUIDO": "🔴 EXCLUÍDO",
+            }).fillna(df_logs["acao"])
+
+            df_logs_view = df_logs[["data_hora", "categoria_fmt", "acao_fmt", "alvo", "detalhes", "usuario_responsavel"]]
+            df_logs_view.columns = ["Data / Hora", "Tipo", "Ação", "Item Afetado", "Detalhes", "Realizado Por"]
+            st.dataframe(df_logs_view, use_container_width=True, hide_index=True)
+        else:
+            st.info("Nenhum registro de criação ou exclusão encontrado até o momento.")

@@ -411,9 +411,14 @@ def inicializar_banco() -> None:
                 codigo TEXT NOT NULL,
                 nome TEXT NOT NULL,
                 categoria TEXT,
-                quantidade_total INTEGER NOT NULL DEFAULT 1,
-                quantidade_disponivel INTEGER NOT NULL DEFAULT 1,
+                quantidade_total INTEGER NOT NULL DEFAULT 0,
+                quantidade_disponivel INTEGER NOT NULL DEFAULT 0,
+                quantidade_quebrada INTEGER NOT NULL DEFAULT 0,
                 valor_unitario DOUBLE PRECISION NOT NULL DEFAULT 0,
+                eh_alugado INTEGER NOT NULL DEFAULT 0,
+                locadora TEXT,
+                previsao_devolucao TEXT,
+                valor_locacao DOUBLE PRECISION NOT NULL DEFAULT 0,
                 UNIQUE(obra_id, codigo),
                 FOREIGN KEY (obra_id) REFERENCES obras(id) ON DELETE CASCADE
             );
@@ -433,6 +438,33 @@ def inicializar_banco() -> None:
                 FOREIGN KEY (obra_id) REFERENCES obras(id) ON DELETE CASCADE,
                 FOREIGN KEY (equipamento_id) REFERENCES equipamentos(id) ON DELETE CASCADE,
                 FOREIGN KEY (colaborador_id) REFERENCES colaboradores(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS equipamentos_quebrados (
+                id SERIAL PRIMARY KEY,
+                obra_id INTEGER NOT NULL,
+                equipamento_id INTEGER NOT NULL,
+                quantidade INTEGER NOT NULL DEFAULT 1,
+                motivo TEXT,
+                status TEXT NOT NULL DEFAULT 'QUEBRADO' CHECK(status IN ('QUEBRADO', 'RETORNADO')),
+                registrado_por TEXT,
+                data_ocorrencia TEXT NOT NULL DEFAULT TO_CHAR(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS'),
+                resolvido_por TEXT,
+                data_resolucao TEXT,
+                observacao_resolucao TEXT,
+                FOREIGN KEY (obra_id) REFERENCES obras(id) ON DELETE CASCADE,
+                FOREIGN KEY (equipamento_id) REFERENCES equipamentos(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS audit_logs (
+                id SERIAL PRIMARY KEY,
+                empresa_id INTEGER,
+                categoria TEXT NOT NULL,
+                acao TEXT NOT NULL,
+                alvo TEXT NOT NULL,
+                detalhes TEXT,
+                usuario_responsavel TEXT,
+                data_hora TEXT NOT NULL DEFAULT TO_CHAR(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS')
             );
             """
         )
@@ -576,9 +608,14 @@ def inicializar_banco() -> None:
                 codigo TEXT NOT NULL,
                 nome TEXT NOT NULL,
                 categoria TEXT,
-                quantidade_total INTEGER NOT NULL DEFAULT 1,
-                quantidade_disponivel INTEGER NOT NULL DEFAULT 1,
+                quantidade_total INTEGER NOT NULL DEFAULT 0,
+                quantidade_disponivel INTEGER NOT NULL DEFAULT 0,
+                quantidade_quebrada INTEGER NOT NULL DEFAULT 0,
                 valor_unitario REAL NOT NULL DEFAULT 0,
+                eh_alugado INTEGER NOT NULL DEFAULT 0,
+                locadora TEXT,
+                previsao_devolucao TEXT,
+                valor_locacao REAL NOT NULL DEFAULT 0,
                 UNIQUE(obra_id, codigo),
                 FOREIGN KEY (obra_id) REFERENCES obras(id) ON DELETE CASCADE
             );
@@ -599,20 +636,51 @@ def inicializar_banco() -> None:
                 FOREIGN KEY (equipamento_id) REFERENCES equipamentos(id) ON DELETE CASCADE,
                 FOREIGN KEY (colaborador_id) REFERENCES colaboradores(id) ON DELETE CASCADE
             );
+
+            CREATE TABLE IF NOT EXISTS equipamentos_quebrados (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                obra_id INTEGER NOT NULL,
+                equipamento_id INTEGER NOT NULL,
+                quantidade INTEGER NOT NULL DEFAULT 1,
+                motivo TEXT,
+                status TEXT NOT NULL DEFAULT 'QUEBRADO' CHECK(status IN ('QUEBRADO', 'RETORNADO')),
+                registrado_por TEXT,
+                data_ocorrencia TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                resolvido_por TEXT,
+                data_resolucao TEXT,
+                observacao_resolucao TEXT,
+                FOREIGN KEY (obra_id) REFERENCES obras(id) ON DELETE CASCADE,
+                FOREIGN KEY (equipamento_id) REFERENCES equipamentos(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS audit_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                empresa_id INTEGER,
+                categoria TEXT NOT NULL,
+                acao TEXT NOT NULL,
+                alvo TEXT NOT NULL,
+                detalhes TEXT,
+                usuario_responsavel TEXT,
+                data_hora TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
             """
         )
 
-    if not getattr(conn, "is_postgres", False):
-        _adicionar_coluna_se_nao_existir(conn, "empresas", "email_contato", "TEXT")
-        _adicionar_coluna_se_nao_existir(conn, "obras", "empresa_id", "INTEGER NOT NULL DEFAULT 1")
-        _adicionar_coluna_se_nao_existir(conn, "usuarios", "empresa_id", "INTEGER")
-        _adicionar_coluna_se_nao_existir(conn, "materiais", "valor_unitario", "REAL NOT NULL DEFAULT 0")
-        _adicionar_coluna_se_nao_existir(conn, "movimentacoes_materiais", "valor_unitario", "REAL NOT NULL DEFAULT 0")
-        _adicionar_coluna_se_nao_existir(conn, "movimentacoes_materiais", "quantidade_anterior", "REAL")
-        _adicionar_coluna_se_nao_existir(conn, "movimentacoes_materiais", "quantidade_nova", "REAL")
-        _adicionar_coluna_se_nao_existir(conn, "epis", "valor_unitario", "REAL NOT NULL DEFAULT 0")
-        _adicionar_coluna_se_nao_existir(conn, "movimentacoes_epi", "valor_unitario", "REAL NOT NULL DEFAULT 0")
-        _adicionar_coluna_se_nao_existir(conn, "equipamentos", "valor_unitario", "REAL NOT NULL DEFAULT 0")
+    _adicionar_coluna_se_nao_existir(conn, "empresas", "email_contato", "TEXT")
+    _adicionar_coluna_se_nao_existir(conn, "obras", "empresa_id", "INTEGER NOT NULL DEFAULT 1")
+    _adicionar_coluna_se_nao_existir(conn, "usuarios", "empresa_id", "INTEGER")
+    _adicionar_coluna_se_nao_existir(conn, "materiais", "valor_unitario", "REAL NOT NULL DEFAULT 0")
+    _adicionar_coluna_se_nao_existir(conn, "movimentacoes_materiais", "valor_unitario", "REAL NOT NULL DEFAULT 0")
+    _adicionar_coluna_se_nao_existir(conn, "movimentacoes_materiais", "quantidade_anterior", "REAL")
+    _adicionar_coluna_se_nao_existir(conn, "movimentacoes_materiais", "quantidade_nova", "REAL")
+    _adicionar_coluna_se_nao_existir(conn, "epis", "valor_unitario", "REAL NOT NULL DEFAULT 0")
+    _adicionar_coluna_se_nao_existir(conn, "movimentacoes_epi", "valor_unitario", "REAL NOT NULL DEFAULT 0")
+    _adicionar_coluna_se_nao_existir(conn, "equipamentos", "valor_unitario", "REAL NOT NULL DEFAULT 0")
+    _adicionar_coluna_se_nao_existir(conn, "equipamentos", "quantidade_quebrada", "INTEGER NOT NULL DEFAULT 0")
+    _adicionar_coluna_se_nao_existir(conn, "equipamentos", "eh_alugado", "INTEGER NOT NULL DEFAULT 0")
+    _adicionar_coluna_se_nao_existir(conn, "equipamentos", "locadora", "TEXT")
+    _adicionar_coluna_se_nao_existir(conn, "equipamentos", "previsao_devolucao", "TEXT")
+    _adicionar_coluna_se_nao_existir(conn, "equipamentos", "valor_locacao", "REAL NOT NULL DEFAULT 0")
 
     conn.commit()
     conn.close()

@@ -26,6 +26,57 @@ def _cache_leitura(func):
 
 
 # ==============================================================================
+# AUDITORIA (CRIAÇÃO E EXCLUSÃO DE OBRAS E LOGINS)
+# ==============================================================================
+def registrar_auditoria(
+    empresa_id: int | None,
+    categoria: str,
+    acao: str,
+    alvo: str,
+    usuario_responsavel: str = "Sistema",
+    detalhes: str = "",
+) -> None:
+    if acao.upper() not in ("CRIADA", "EXCLUIDA", "CRIADO", "EXCLUIDO"):
+        return
+
+    conn = conectar()
+    agora = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    conn.execute(
+        """
+        INSERT INTO audit_logs (empresa_id, categoria, acao, alvo, detalhes, usuario_responsavel, data_hora)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (empresa_id, categoria.upper(), acao.upper(), alvo, detalhes, usuario_responsavel, agora),
+    )
+    conn.commit()
+    conn.close()
+
+
+@_cache_leitura
+def listar_auditoria(empresa_id: int | None = None, categoria: str | None = None):
+    conn = conectar()
+    query = """
+        SELECT id, empresa_id, categoria, acao, alvo, detalhes, usuario_responsavel, data_hora
+        FROM audit_logs
+        WHERE acao IN ('CRIADA', 'EXCLUIDA', 'CRIADO', 'EXCLUIDO')
+    """
+    params = []
+
+    if empresa_id is not None:
+        query += " AND (empresa_id = ? OR empresa_id IS NULL)"
+        params.append(empresa_id)
+
+    if categoria and categoria != "TODOS":
+        query += " AND categoria = ?"
+        params.append(categoria)
+
+    query += " ORDER BY id DESC"
+    rows = conn.execute(query, params).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+# ==============================================================================
 # EMPRESAS (MULTI-TENANT / SUPER ADMIN)
 # ==============================================================================
 def criar_empresa(nome: str, cnpj: str = "", plano: str = "PROFISSIONAL", email_contato: str = "") -> int:
@@ -79,6 +130,7 @@ def excluir_empresa(empresa_id: int) -> None:
         cur.execute("DELETE FROM movimentacoes_epi WHERE obra_id = ?", (oid,))
         cur.execute("DELETE FROM funcao_epi WHERE obra_id = ?", (oid,))
         cur.execute("DELETE FROM epis WHERE obra_id = ?", (oid,))
+        cur.execute("DELETE FROM equipamentos_quebrados WHERE obra_id = ?", (oid,))
         cur.execute("DELETE FROM movimentacoes_equipamentos WHERE obra_id = ?", (oid,))
         cur.execute("DELETE FROM equipamentos WHERE obra_id = ?", (oid,))
         cur.execute("DELETE FROM colaboradores WHERE obra_id = ?", (oid,))
@@ -93,23 +145,41 @@ def excluir_empresa(empresa_id: int) -> None:
 # ==============================================================================
 # OBRAS E USUÁRIOS
 # ==============================================================================
-def criar_obra(empresa_id: int, codigo: str, nome: str, cliente: str = "", cidade: str = "") -> int:
+def criar_obra(
+    empresa_id: int,
+    codigo: str,
+    nome: str,
+    cliente: str = "",
+    cidade: str = "",
+    responsavel: str = "Sistema",
+) -> int:
     if not empresa_id:
         raise ValueError("Selecione uma empresa válida.")
     if not codigo.strip() or not nome.strip():
         raise ValueError("Código e nome da obra são obrigatórios.")
     conn = conectar()
     cur = conn.cursor()
+    cod_limpo = codigo.strip().upper()
+    nome_limpo = nome.strip()
     cur.execute(
         """
         INSERT INTO obras (empresa_id, codigo, nome, cliente, cidade, status)
         VALUES (?, ?, ?, ?, ?, 'ATIVA')
         """,
-        (empresa_id, codigo.strip().upper(), nome.strip(), cliente.strip(), cidade.strip()),
+        (empresa_id, cod_limpo, nome_limpo, cliente.strip(), cidade.strip()),
     )
     obra_id = cur.lastrowid
     conn.commit()
     conn.close()
+
+    registrar_auditoria(
+        empresa_id=empresa_id,
+        categoria="OBRA",
+        acao="CRIADA",
+        alvo=f"{cod_limpo} - {nome_limpo}",
+        usuario_responsavel=responsavel,
+        detalhes=f"Cliente: {cliente.strip() or '-'} | Cidade: {cidade.strip() or '-'}",
+    )
     limpar_cache_dados()
     return obra_id
 
@@ -119,24 +189,47 @@ def listar_obras(empresa_id: int | None = None):
     conn = conectar()
     if empresa_id is not None:
         rows = conn.execute(
-            "SELECT * FROM obras WHERE empresa_id = ? AND status = 'ATIVA' ORDER BY nome",
+            """
+            SELECT o.*, e.nome AS empresa_nome
+            FROM obras o
+            LEFT JOIN empresas e ON o.empresa_id = e.id
+            WHERE o.empresa_id = ? AND o.status = 'ATIVA'
+            ORDER BY o.nome
+            """,
             (empresa_id,),
         ).fetchall()
     else:
-        rows = conn.execute("SELECT * FROM obras WHERE status = 'ATIVA' ORDER BY nome").fetchall()
+        rows = conn.execute(
+            """
+            SELECT o.*, e.nome AS empresa_nome
+            FROM obras o
+            LEFT JOIN empresas e ON o.empresa_id = e.id
+            WHERE o.status = 'ATIVA'
+            ORDER BY o.nome
+            """
+        ).fetchall()
     conn.close()
     return [dict(r) for r in rows]
 
 
-def excluir_obra(obra_id: int) -> None:
+def excluir_obra(obra_id: int, responsavel: str = "Sistema") -> None:
     conn = conectar()
     cur = conn.cursor()
+    obra_info = cur.execute("SELECT * FROM obras WHERE id = ?", (obra_id,)).fetchone()
+    if not obra_info:
+        conn.close()
+        raise ValueError("Obra não encontrada.")
+
+    emp_id = obra_info["empresa_id"]
+    alvo_obra = f"{obra_info['codigo']} - {obra_info['nome']}"
+
     cur.execute("DELETE FROM movimentacoes_materiais WHERE obra_id = ?", (obra_id,))
     cur.execute("DELETE FROM materiais WHERE obra_id = ?", (obra_id,))
     cur.execute("DELETE FROM entregas_epi WHERE obra_id = ?", (obra_id,))
     cur.execute("DELETE FROM movimentacoes_epi WHERE obra_id = ?", (obra_id,))
     cur.execute("DELETE FROM funcao_epi WHERE obra_id = ?", (obra_id,))
     cur.execute("DELETE FROM epis WHERE obra_id = ?", (obra_id,))
+    cur.execute("DELETE FROM equipamentos_quebrados WHERE obra_id = ?", (obra_id,))
     cur.execute("DELETE FROM movimentacoes_equipamentos WHERE obra_id = ?", (obra_id,))
     cur.execute("DELETE FROM equipamentos WHERE obra_id = ?", (obra_id,))
     cur.execute("DELETE FROM colaboradores WHERE obra_id = ?", (obra_id,))
@@ -144,6 +237,15 @@ def excluir_obra(obra_id: int) -> None:
     cur.execute("DELETE FROM obras WHERE id = ?", (obra_id,))
     conn.commit()
     conn.close()
+
+    registrar_auditoria(
+        empresa_id=emp_id,
+        categoria="OBRA",
+        acao="EXCLUIDA",
+        alvo=alvo_obra,
+        usuario_responsavel=responsavel,
+        detalhes="Obra e dados vinculados excluídos",
+    )
     limpar_cache_dados()
 
 
@@ -154,21 +256,40 @@ def criar_usuario(
     perfil: str,
     obra_id: int | None = None,
     empresa_id: int | None = None,
+    responsavel: str = "Sistema",
 ) -> int:
     if not nome.strip() or not usuario.strip() or not senha.strip():
         raise ValueError("Nome, login e senha são obrigatórios.")
     conn = conectar()
     cur = conn.cursor()
+    login_limpo = usuario.strip().lower()
+    nome_limpo = nome.strip()
     cur.execute(
         """
         INSERT INTO usuarios (empresa_id, nome, usuario, senha_hash, perfil, obra_id, ativo)
         VALUES (?, ?, ?, ?, ?, ?, 1)
         """,
-        (empresa_id, nome.strip(), usuario.strip().lower(), gerar_hash_senha(senha), perfil, obra_id),
+        (empresa_id, nome_limpo, login_limpo, gerar_hash_senha(senha), perfil, obra_id),
     )
     uid = cur.lastrowid
+
+    obra_desc = "Todas as Obras"
+    if obra_id:
+        ob = cur.execute("SELECT codigo, nome FROM obras WHERE id = ?", (obra_id,)).fetchone()
+        if ob:
+            obra_desc = f"{ob['codigo']} - {ob['nome']}"
+
     conn.commit()
     conn.close()
+
+    registrar_auditoria(
+        empresa_id=empresa_id,
+        categoria="USUARIO",
+        acao="CRIADO",
+        alvo=f"{login_limpo} ({nome_limpo})",
+        usuario_responsavel=responsavel,
+        detalhes=f"Perfil: {perfil.upper()} | Obra: {obra_desc}",
+    )
     limpar_cache_dados()
     return uid
 
@@ -219,13 +340,32 @@ def listar_usuarios(empresa_id: int | None = None):
     return [dict(r) for r in rows]
 
 
-def excluir_usuario(usuario_id: int, usuario_logado_id: int) -> None:
+def excluir_usuario(usuario_id: int, usuario_logado_id: int, responsavel: str = "Sistema") -> None:
     if usuario_id == usuario_logado_id:
         raise ValueError("Você não pode excluir seu próprio usuário logado.")
     conn = conectar()
-    conn.execute("DELETE FROM usuarios WHERE id = ?", (usuario_id,))
+    cur = conn.cursor()
+    usr_info = cur.execute("SELECT * FROM usuarios WHERE id = ?", (usuario_id,)).fetchone()
+    if not usr_info:
+        conn.close()
+        raise ValueError("Usuário não encontrado.")
+
+    emp_id = usr_info["empresa_id"]
+    alvo_usr = f"{usr_info['usuario']} ({usr_info['nome']})"
+    perfil_usr = usr_info["perfil"].upper()
+
+    cur.execute("DELETE FROM usuarios WHERE id = ?", (usuario_id,))
     conn.commit()
     conn.close()
+
+    registrar_auditoria(
+        empresa_id=emp_id,
+        categoria="USUARIO",
+        acao="EXCLUIDO",
+        alvo=alvo_usr,
+        usuario_responsavel=responsavel,
+        detalhes=f"Perfil removido: {perfil_usr}",
+    )
     limpar_cache_dados()
 
 
@@ -282,17 +422,22 @@ def cadastrar_material(
     obra_id: int,
     codigo: str,
     nome: str,
-    categoria: str,
-    unidade: str,
-    quantidade_inicial: float,
-    estoque_minimo: float,
-    valor_unitario: float,
+    categoria: str = "",
+    unidade: str = "UN",
+    quantidade_inicial: float = 0.0,
+    estoque_minimo: float = 0.0,
+    valor_unitario: float = 0.0,
     responsavel: str = "Sistema",
 ) -> int:
     if not obra_id:
         raise ValueError("Selecione uma obra.")
     if not codigo.strip() or not nome.strip():
         raise ValueError("Código e nome do material são obrigatórios.")
+    qtd_ini = max(0.0, float(quantidade_inicial or 0.0))
+    est_min = max(0.0, float(estoque_minimo or 0.0))
+    val_unit = max(0.0, float(valor_unitario or 0.0))
+    unid_limpa = (unidade or "UN").strip().upper() or "UN"
+
     conn = conectar()
     cur = conn.cursor()
     cur.execute(
@@ -300,16 +445,16 @@ def cadastrar_material(
         INSERT INTO materiais (obra_id, codigo, nome, categoria, unidade, quantidade_atual, estoque_minimo, valor_unitario)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (obra_id, codigo.strip().upper(), nome.strip(), categoria.strip(), unidade.strip().upper(), quantidade_inicial, estoque_minimo, valor_unitario),
+        (obra_id, codigo.strip().upper(), nome.strip(), (categoria or "").strip(), unid_limpa, qtd_ini, est_min, val_unit),
     )
     mat_id = cur.lastrowid
-    if quantidade_inicial > 0:
+    if qtd_ini > 0:
         cur.execute(
             """
             INSERT INTO movimentacoes_materiais (obra_id, material_id, tipo, quantidade, valor_unitario, quantidade_anterior, quantidade_nova, responsavel, observacao)
             VALUES (?, ?, 'ENTRADA', ?, ?, 0, ?, ?, 'Saldo inicial cadastrado')
             """,
-            (obra_id, mat_id, quantidade_inicial, valor_unitario, quantidade_inicial, responsavel),
+            (obra_id, mat_id, qtd_ini, val_unit, qtd_ini, responsavel),
         )
     conn.commit()
     conn.close()
@@ -653,28 +798,51 @@ def listar_movimentacoes_epi(
 
 
 # ==============================================================================
-# EQUIPAMENTOS E FERRAMENTAS (CAUTELAS)
+# EQUIPAMENTOS E FERRAMENTAS (CAUTELAS + PRÓPRIO/ALUGADO + QUEBRADOS)
 # ==============================================================================
 def cadastrar_equipamento(
     obra_id: int,
     codigo: str,
     nome: str,
-    categoria: str,
-    quantidade_total: int,
-    valor_unitario: float,
+    categoria: str = "",
+    quantidade_total: int = 0,
+    valor_unitario: float = 0.0,
+    eh_alugado: bool = False,
+    locadora: str = "",
+    previsao_devolucao: str = "",
+    valor_locacao: float = 0.0,
 ) -> int:
     if not obra_id:
         raise ValueError("Selecione uma obra.")
     if not codigo.strip() or not nome.strip():
         raise ValueError("Código e nome do equipamento são obrigatórios.")
+    qtd_tot = max(0, int(quantidade_total or 0))
+    val_unit = max(0.0, float(valor_unitario or 0.0))
+    val_loc = max(0.0, float(valor_locacao or 0.0)) if eh_alugado else 0.0
+
     conn = conectar()
     cur = conn.cursor()
     cur.execute(
         """
-        INSERT INTO equipamentos (obra_id, codigo, nome, categoria, quantidade_total, quantidade_disponivel, valor_unitario)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO equipamentos (
+            obra_id, codigo, nome, categoria, quantidade_total, quantidade_disponivel,
+            quantidade_quebrada, valor_unitario, eh_alugado, locadora, previsao_devolucao, valor_locacao
+        )
+        VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)
         """,
-        (obra_id, codigo.strip().upper(), nome.strip(), categoria.strip(), quantidade_total, quantidade_total, valor_unitario),
+        (
+            obra_id,
+            codigo.strip().upper(),
+            nome.strip(),
+            (categoria or "").strip(),
+            qtd_tot,
+            qtd_tot,
+            val_unit,
+            1 if eh_alugado else 0,
+            (locadora or "").strip() if eh_alugado else "",
+            (previsao_devolucao or "").strip() if eh_alugado else "",
+            val_loc,
+        ),
     )
     eq_id = cur.lastrowid
     conn.commit()
@@ -685,7 +853,40 @@ def cadastrar_equipamento(
 
 def atualizar_valor_equipamento(equipamento_id: int, novo_valor: float) -> None:
     conn = conectar()
-    conn.execute("UPDATE equipamentos SET valor_unitario = ? WHERE id = ?", (novo_valor, equipamento_id))
+    conn.execute("UPDATE equipamentos SET valor_unitario = ? WHERE id = ?", (max(0.0, float(novo_valor or 0.0)), equipamento_id))
+    conn.commit()
+    conn.close()
+    limpar_cache_dados()
+
+
+def atualizar_dados_equipamento(
+    equipamento_id: int,
+    novo_valor: float,
+    eh_alugado: bool,
+    locadora: str = "",
+    previsao_devolucao: str = "",
+    valor_locacao: float = 0.0,
+) -> None:
+    conn = conectar()
+    conn.execute(
+        """
+        UPDATE equipamentos
+        SET valor_unitario = ?,
+            eh_alugado = ?,
+            locadora = ?,
+            previsao_devolucao = ?,
+            valor_locacao = ?
+        WHERE id = ?
+        """,
+        (
+            max(0.0, float(novo_valor or 0.0)),
+            1 if eh_alugado else 0,
+            (locadora or "").strip() if eh_alugado else "",
+            (previsao_devolucao or "").strip() if eh_alugado else "",
+            max(0.0, float(valor_locacao or 0.0)) if eh_alugado else 0.0,
+            equipamento_id,
+        ),
+    )
     conn.commit()
     conn.close()
     limpar_cache_dados()
@@ -754,13 +955,151 @@ def devolver_equipamento(mov_id: int, responsavel_devolucao: str, observacao_dev
     limpar_cache_dados()
 
 
+def registrar_equipamento_quebrado(
+    obra_id: int,
+    equipamento_id: int,
+    quantidade: int,
+    motivo: str,
+    registrado_por: str,
+) -> int:
+    if not obra_id:
+        raise ValueError("Selecione uma obra.")
+    if quantidade <= 0:
+        raise ValueError("A quantidade deve ser maior que zero.")
+
+    conn = conectar()
+    cur = conn.cursor()
+    eq = cur.execute("SELECT * FROM equipamentos WHERE id = ? AND obra_id = ?", (equipamento_id, obra_id)).fetchone()
+    if not eq:
+        conn.close()
+        raise ValueError("Equipamento não encontrado nesta obra.")
+    if int(eq["quantidade_disponivel"]) < quantidade:
+        conn.close()
+        raise ValueError(f"Saldo disponível insuficiente ({eq['quantidade_disponivel']} un. disponível).")
+
+    cur.execute(
+        """
+        UPDATE equipamentos
+        SET quantidade_disponivel = quantidade_disponivel - ?,
+            quantidade_quebrada = COALESCE(quantidade_quebrada, 0) + ?
+        WHERE id = ?
+        """,
+        (quantidade, quantidade, equipamento_id),
+    )
+    agora = datetime.now().strftime("%Y-%m-%d %H:%M")
+    cur.execute(
+        """
+        INSERT INTO equipamentos_quebrados (obra_id, equipamento_id, quantidade, motivo, status, registrado_por, data_ocorrencia)
+        VALUES (?, ?, ?, ?, 'QUEBRADO', ?, ?)
+        """,
+        (obra_id, equipamento_id, quantidade, (motivo or "").strip(), registrado_por, agora),
+    )
+    q_id = cur.lastrowid
+    conn.commit()
+    conn.close()
+    limpar_cache_dados()
+    return q_id
+
+
+def retornar_equipamento_quebrado(
+    quebra_id: int,
+    resolvido_por: str,
+    observacao_resolucao: str = "",
+) -> None:
+    conn = conectar()
+    cur = conn.cursor()
+    reg = cur.execute("SELECT * FROM equipamentos_quebrados WHERE id = ?", (quebra_id,)).fetchone()
+    if not reg or reg["status"] == "RETORNADO":
+        conn.close()
+        raise ValueError("Registro de equipamento quebrado inválido ou já retornado.")
+
+    qtd = int(reg["quantidade"])
+    eq_id = reg["equipamento_id"]
+    agora = datetime.now().strftime("%Y-%m-%d %H:%M")
+
+    cur.execute(
+        """
+        UPDATE equipamentos_quebrados
+        SET status = 'RETORNADO',
+            resolvido_por = ?,
+            data_resolucao = ?,
+            observacao_resolucao = ?
+        WHERE id = ?
+        """,
+        (resolvido_por, agora, (observacao_resolucao or "").strip(), quebra_id),
+    )
+    cur.execute(
+        """
+        UPDATE equipamentos
+        SET quantidade_disponivel = quantidade_disponivel + ?,
+            quantidade_quebrada = CASE
+                WHEN COALESCE(quantidade_quebrada, 0) >= ? THEN quantidade_quebrada - ?
+                ELSE 0
+            END
+        WHERE id = ?
+        """,
+        (qtd, qtd, qtd, eq_id),
+    )
+    conn.commit()
+    conn.close()
+    limpar_cache_dados()
+
+
+@_cache_leitura
+def listar_equipamentos_quebrados(
+    obra_id: int | None = None,
+    status: str = "TODOS",
+    empresa_id: int | None = None,
+):
+    conn = conectar()
+    query = """
+        SELECT q.id,
+               o.nome AS obra_nome,
+               eq.codigo AS equipamento_codigo,
+               eq.nome AS equipamento_nome,
+               CASE WHEN COALESCE(eq.eh_alugado, 0) = 1 THEN 'ALUGADO' ELSE 'PRÓPRIO' END AS propriedade,
+               q.quantidade,
+               q.motivo,
+               q.status,
+               q.registrado_por,
+               q.data_ocorrencia,
+               q.resolvido_por,
+               q.data_resolucao,
+               q.observacao_resolucao
+        FROM equipamentos_quebrados q
+        JOIN equipamentos eq ON q.equipamento_id = eq.id
+        JOIN obras o ON q.obra_id = o.id
+        WHERE 1=1
+    """
+    params = []
+    if empresa_id is not None:
+        query += " AND o.empresa_id = ?"
+        params.append(empresa_id)
+    if obra_id is not None:
+        query += " AND q.obra_id = ?"
+        params.append(obra_id)
+    if status and status != "TODOS":
+        query += " AND q.status = ?"
+        params.append(status)
+    query += " ORDER BY q.id DESC"
+    rows = conn.execute(query, params).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
 @_cache_leitura
 def listar_equipamentos(obra_id: int | None = None, empresa_id: int | None = None):
     conn = conectar()
     query = """
         SELECT eq.*,
                o.nome AS obra_nome,
-               (eq.quantidade_total - eq.quantidade_disponivel) AS quantidade_em_uso,
+               COALESCE(eq.quantidade_quebrada, 0) AS quantidade_quebrada_safe,
+               CASE
+                   WHEN (eq.quantidade_total - eq.quantidade_disponivel - COALESCE(eq.quantidade_quebrada, 0)) > 0
+                   THEN (eq.quantidade_total - eq.quantidade_disponivel - COALESCE(eq.quantidade_quebrada, 0))
+                   ELSE 0
+               END AS quantidade_em_uso,
+               CASE WHEN COALESCE(eq.eh_alugado, 0) = 1 THEN 'ALUGADO' ELSE 'PRÓPRIO' END AS propriedade,
                (eq.quantidade_total * eq.valor_unitario) AS valor_total
         FROM equipamentos eq
         JOIN obras o ON eq.obra_id = o.id
@@ -787,9 +1126,20 @@ def listar_movimentacoes_equipamentos(
 ):
     conn = conectar()
     query = """
-        SELECT me.id, o.nome AS obra_nome, eq.codigo AS equipamento_codigo, eq.nome AS equipamento_nome,
-               c.matricula, c.nome AS colaborador_nome, me.quantidade, me.data_entrega,
-               me.data_devolucao, me.status, me.responsavel_entrega, me.responsavel_devolucao, me.observacao
+        SELECT me.id,
+               o.nome AS obra_nome,
+               eq.codigo AS equipamento_codigo,
+               eq.nome AS equipamento_nome,
+               CASE WHEN COALESCE(eq.eh_alugado, 0) = 1 THEN 'ALUGADO' ELSE 'PRÓPRIO' END AS propriedade,
+               c.matricula,
+               c.nome AS colaborador_nome,
+               me.quantidade,
+               me.data_entrega,
+               me.data_devolucao,
+               me.status,
+               me.responsavel_entrega,
+               me.responsavel_devolucao,
+               me.observacao
         FROM movimentacoes_equipamentos me
         JOIN equipamentos eq ON me.equipamento_id = eq.id
         JOIN colaboradores c ON me.colaborador_id = c.id
