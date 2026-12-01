@@ -253,7 +253,6 @@ def conectar():
         try:
             raw_conn = pool.getconn()
         except psycopg2.pool.PoolError:
-            # Se o pool esgotou por conexões órfãs, reinicia o pool e usa conexão direta de backup
             pool = _obter_pool_postgres(database_url, forcar_novo=True)
             try:
                 raw_conn = pool.getconn()
@@ -462,9 +461,9 @@ def inicializar_banco() -> None:
                     quantidade_disponivel INTEGER NOT NULL DEFAULT 1,
                     quantidade_quebrada INTEGER NOT NULL DEFAULT 0,
                     valor_unitario DOUBLE PRECISION NOT NULL DEFAULT 0,
-                    propriedade TEXT NOT NULL DEFAULT 'PROPRIO',
-                    fornecedor_locacao TEXT,
-                    data_devolucao_locacao TEXT,
+                    eh_alugado INTEGER NOT NULL DEFAULT 0,
+                    locadora TEXT,
+                    previsao_devolucao TEXT,
                     valor_locacao DOUBLE PRECISION NOT NULL DEFAULT 0,
                     UNIQUE(obra_id, codigo),
                     FOREIGN KEY (obra_id) REFERENCES obras(id) ON DELETE CASCADE
@@ -660,9 +659,9 @@ def inicializar_banco() -> None:
                     quantidade_disponivel INTEGER NOT NULL DEFAULT 1,
                     quantidade_quebrada INTEGER NOT NULL DEFAULT 0,
                     valor_unitario REAL NOT NULL DEFAULT 0,
-                    propriedade TEXT NOT NULL DEFAULT 'PROPRIO',
-                    fornecedor_locacao TEXT,
-                    data_devolucao_locacao TEXT,
+                    eh_alugado INTEGER NOT NULL DEFAULT 0,
+                    locadora TEXT,
+                    previsao_devolucao TEXT,
                     valor_locacao REAL NOT NULL DEFAULT 0,
                     UNIQUE(obra_id, codigo),
                     FOREIGN KEY (obra_id) REFERENCES obras(id) ON DELETE CASCADE
@@ -714,7 +713,6 @@ def inicializar_banco() -> None:
                 """
             )
 
-        # Migrações seguras (para bancos já existentes)
         _adicionar_coluna_se_nao_existir(conn, "empresas", "email_contato", "TEXT")
         _adicionar_coluna_se_nao_existir(conn, "obras", "empresa_id", "INTEGER NOT NULL DEFAULT 1")
         _adicionar_coluna_se_nao_existir(conn, "usuarios", "empresa_id", "INTEGER")
@@ -727,9 +725,9 @@ def inicializar_banco() -> None:
         _adicionar_coluna_se_nao_existir(conn, "movimentacoes_epi", "valor_unitario", "REAL NOT NULL DEFAULT 0")
         _adicionar_coluna_se_nao_existir(conn, "equipamentos", "valor_unitario", "REAL NOT NULL DEFAULT 0")
         _adicionar_coluna_se_nao_existir(conn, "equipamentos", "quantidade_quebrada", "INTEGER NOT NULL DEFAULT 0")
-        _adicionar_coluna_se_nao_existir(conn, "equipamentos", "propriedade", "TEXT NOT NULL DEFAULT 'PROPRIO'")
-        _adicionar_coluna_se_nao_existir(conn, "equipamentos", "fornecedor_locacao", "TEXT")
-        _adicionar_coluna_se_nao_existir(conn, "equipamentos", "data_devolucao_locacao", "TEXT")
+        _adicionar_coluna_se_nao_existir(conn, "equipamentos", "eh_alugado", "INTEGER NOT NULL DEFAULT 0")
+        _adicionar_coluna_se_nao_existir(conn, "equipamentos", "locadora", "TEXT")
+        _adicionar_coluna_se_nao_existir(conn, "equipamentos", "previsao_devolucao", "TEXT")
         _adicionar_coluna_se_nao_existir(conn, "equipamentos", "valor_locacao", "REAL NOT NULL DEFAULT 0")
 
         conn.commit()

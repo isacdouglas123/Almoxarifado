@@ -25,10 +25,14 @@ from regras import (
     criar_obra,
     criar_usuario,
     devolver_equipamento,
+    editar_epi,
+    editar_material,
     entrada_estoque_epi,
     entregar_epi,
     entregar_equipamento,
     excluir_empresa,
+    excluir_epi,
+    excluir_equipamento,
     excluir_material,
     excluir_obra,
     excluir_usuario,
@@ -817,6 +821,11 @@ if "usuario_logado" not in st.session_state:
 
 user = st.session_state["usuario_logado"]
 
+if user.get("perfil") != "super_admin" and not user.get("empresa_id"):
+    del st.session_state["usuario_logado"]
+    st.error("Sessão inválida: usuário sem empresa vinculada.")
+    st.stop()
+
 # ===================== ESTILO PRINCIPAL INTERNO =====================
 st.markdown(
     """
@@ -1018,6 +1027,22 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
+
+def _fazer_logout() -> None:
+    st.session_state.clear()
+    st.session_state["banco_inicializado"] = True
+    st.rerun()
+
+
+def _escopo_seguranca() -> tuple[int | None, int | None]:
+    """Retorna (empresa_id_restrita, obra_id_restrito) conforme o perfil logado."""
+    if user["perfil"] == "super_admin":
+        return None, None
+    if user["perfil"] == "master":
+        return user["empresa_id"], None
+    return user["empresa_id"], user["obra_id"]
+
+
 # ===================== SIDEBAR: SUPER ADMIN (DESENVOLVEDOR) =====================
 if user["perfil"] == "super_admin":
     with st.sidebar:
@@ -1070,8 +1095,7 @@ if user["perfil"] == "super_admin":
             unsafe_allow_html=True,
         )
         if st.button("Sair do Sistema", use_container_width=True):
-            del st.session_state["usuario_logado"]
-            st.rerun()
+            _fazer_logout()
 
     subtitulo_unidade = f"{emp_sel_label} • {obra_dev_label}" if obra_filtro_id is not None else emp_sel_label
 else:
@@ -1096,10 +1120,10 @@ else:
                 opcoes_obra[f"{o['codigo']} - {o['nome']}"] = o["id"]
             obra_label = st.selectbox("Unidade / Obra", list(opcoes_obra.keys()))
             obra_filtro_id = opcoes_obra[obra_label]
-            subtitulo_unidade = obra_label
+            subtitulo_unidade = f"{nome_cliente} • {obra_label}"
         else:
             obra_filtro_id = user["obra_id"]
-            subtitulo_unidade = user["obra_nome"]
+            subtitulo_unidade = f"{nome_cliente} • {user['obra_nome']}"
 
         st.markdown("<hr style='border-color:#14305C;margin:10px 0;'>", unsafe_allow_html=True)
 
@@ -1126,8 +1150,7 @@ else:
             unsafe_allow_html=True,
         )
         if st.button("Sair do Sistema", use_container_width=True):
-            del st.session_state["usuario_logado"]
-            st.rerun()
+            _fazer_logout()
 
 
 def selecionar_obra_acao(chave: str) -> int | None:
@@ -1258,6 +1281,7 @@ def _render_dashboard_gerencial(obra_id_atual: int | None, emp_id_atual: int | N
 
 @st.fragment
 def _render_materiais_estoque(obra_id_atual: int | None, emp_id_atual: int | None) -> None:
+    emp_rest, obr_rest = _escopo_seguranca()
     mats = listar_materiais(obra_id_atual, empresa_id=emp_id_atual)
     valor_total_mat = sum(float(m["valor_total"] or 0) for m in mats)
     criticos_mat = sum(1 for m in mats if float(m["quantidade_atual"]) <= float(m["estoque_minimo"]))
@@ -1272,7 +1296,7 @@ def _render_materiais_estoque(obra_id_atual: int | None, emp_id_atual: int | Non
         "Seção Materiais e Estoque",
         [
             "Estoque Atual",
-            "Cadastrar / Excluir Material",
+            "Cadastrar / Editar / Excluir",
             "Entrada / Saída",
             "Ajuste de Inventário",
             "Relatório por Período",
@@ -1293,15 +1317,15 @@ def _render_materiais_estoque(obra_id_atual: int | None, emp_id_atual: int | Non
         else:
             st.info("Nenhum material cadastrado.")
 
-    elif mat_sub == "Cadastrar / Excluir Material":
-        col_cad, col_exc = st.columns(2)
+    elif mat_sub == "Cadastrar / Editar / Excluir":
+        col_cad, col_ed_exc = st.columns(2)
         with col_cad:
             st.subheader("Novo Material")
-            st.caption("Apenas Código e Nome são obrigatórios. Quantidade e Valor Unitário podem ficar em 0.")
+            st.caption("Apenas Código e Nome/Descrição são obrigatórios. Quantidade e Valor Unitário podem ficar em 0.")
             obra_id_cad = selecionar_obra_acao("mat_cad_obra")
             with st.form("form_cad_mat"):
                 codigo = st.text_input("Código *", placeholder="Ex: MAT-010")
-                nome = st.text_input("Nome do Material *")
+                nome = st.text_input("Nome / Descrição do Material *")
                 categoria = st.text_input("Categoria (opcional)", placeholder="Civil, Elétrica, Solda...")
                 unidade = st.text_input("Unidade", value="UN")
                 c_a, c_b, c_c = st.columns(3)
@@ -1311,37 +1335,97 @@ def _render_materiais_estoque(obra_id_atual: int | None, emp_id_atual: int | Non
                 if st.form_submit_button("Cadastrar Material", type="primary"):
                     try:
                         cadastrar_material(
-                            obra_id_cad, codigo, nome, categoria, unidade, qtd_ini, est_min, val_unit, user["nome"]
+                            obra_id_cad,
+                            codigo,
+                            nome,
+                            categoria,
+                            unidade,
+                            qtd_ini,
+                            est_min,
+                            val_unit,
+                            user["nome"],
+                            empresa_id_restrita=emp_rest,
+                            obra_id_restrito=obr_rest,
                         )
                         st.success("Material cadastrado com sucesso!")
                         st.rerun()
                     except Exception as e:
                         st.error(f"Erro: {e}")
 
-        with col_exc:
-            st.subheader("Excluir Material")
+        with col_ed_exc:
+            st.subheader("Editar Material")
             if mats:
+                op_ed = {
+                    f"{m['obra_nome']} | {m['codigo']} - {m['nome']}": m
+                    for m in mats
+                }
+                esc_ed = st.selectbox("Selecione o material para editar", list(op_ed.keys()), key="mat_sel_edit")
+                m_ed = op_ed[esc_ed]
+                with st.form(f"form_edit_mat_{m_ed['id']}"):
+                    ed_codigo = st.text_input("Código *", value=m_ed["codigo"])
+                    ed_nome = st.text_input("Nome / Descrição do Material *", value=m_ed["nome"])
+                    c_e1, c_e2 = st.columns(2)
+                    ed_cat = c_e1.text_input("Categoria", value=m_ed.get("categoria") or "")
+                    ed_unid = c_e2.text_input("Unidade", value=m_ed.get("unidade") or "UN")
+                    c_e3, c_e4 = st.columns(2)
+                    ed_min = c_e3.number_input(
+                        "Estoque Mínimo",
+                        min_value=0.0,
+                        value=float(m_ed.get("estoque_minimo") or 0.0),
+                        step=1.0,
+                    )
+                    ed_val = c_e4.number_input(
+                        "Valor Unit. (R$)",
+                        min_value=0.0,
+                        value=float(m_ed.get("valor_unitario") or 0.0),
+                        step=0.50,
+                        format="%.2f",
+                    )
+                    if st.form_submit_button("Salvar Alterações do Material", type="primary"):
+                        try:
+                            editar_material(
+                                material_id=m_ed["id"],
+                                codigo=ed_codigo,
+                                nome=ed_nome,
+                                categoria=ed_cat,
+                                unidade=ed_unid,
+                                estoque_minimo=ed_min,
+                                valor_unitario=ed_val,
+                                empresa_id_restrita=emp_rest,
+                                obra_id_restrito=obr_rest,
+                            )
+                            st.success("Material atualizado com sucesso!")
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"Erro: {e}")
+
+                st.divider()
+                st.subheader("Excluir Material")
                 op_exc = {
                     f"{m['obra_nome']} | {m['codigo']} - {m['nome']} (Saldo: {m['quantidade_atual']})": m
                     for m in mats
                 }
-                esc_exc = st.selectbox("Selecione o material para excluir", list(op_exc.keys()))
+                esc_exc = st.selectbox("Selecione o material para excluir", list(op_exc.keys()), key="mat_sel_del")
                 confirmar = st.checkbox("Confirmo que desejo excluir este material e seu histórico.")
                 if st.button("Excluir Material", type="secondary", disabled=not confirmar):
                     try:
                         m_sel = op_exc[esc_exc]
-                        excluir_material(m_sel["id"], None if user["perfil"] in ("master", "super_admin") else user["obra_id"])
+                        excluir_material(
+                            m_sel["id"],
+                            obra_id_restrito=obr_rest,
+                            empresa_id_restrita=emp_rest,
+                        )
                         st.success("Material excluído com sucesso!")
                         st.rerun()
                     except Exception as e:
                         st.error(f"Erro: {e}")
             else:
-                st.info("Nenhum material disponível para exclusão.")
+                st.info("Nenhum material disponível para edição ou exclusão.")
 
     elif mat_sub == "Entrada / Saída":
         st.subheader("Registrar Entrada ou Saída")
         obra_id_mov = selecionar_obra_acao("mat_mov_obra")
-        mats_mov = listar_materiais(obra_id_mov) if obra_id_mov else []
+        mats_mov = listar_materiais(obra_id_mov, empresa_id=emp_id_atual) if obra_id_mov else []
         if mats_mov:
             op_mov = {
                 f"{m['codigo']} - {m['nome']} (Atual: {m['quantidade_atual']} {m['unidade']} | Unit: {formatar_moeda(m['valor_unitario'])})": m
@@ -1365,7 +1449,15 @@ def _render_materiais_estoque(obra_id_atual: int | None, emp_id_atual: int | Non
                 if st.form_submit_button("Registrar Movimentação", type="primary"):
                     try:
                         movimentar_material(
-                            obra_id_mov, mat_sel["id"], tipo_mov, qtd_mov, user["nome"], obs_mov, val_unit_mov
+                            obra_id_mov,
+                            mat_sel["id"],
+                            tipo_mov,
+                            qtd_mov,
+                            user["nome"],
+                            obs_mov,
+                            val_unit_mov,
+                            empresa_id_restrita=emp_rest,
+                            obra_id_restrito=obr_rest,
                         )
                         st.success(f"{tipo_mov} registrada com sucesso!")
                         st.rerun()
@@ -1378,7 +1470,7 @@ def _render_materiais_estoque(obra_id_atual: int | None, emp_id_atual: int | Non
         st.subheader("Ajuste de Estoque (Inventário Real)")
         st.caption("Utilize esta opção quando a contagem física divergir da quantidade registrada no sistema.")
         obra_id_aj = selecionar_obra_acao("mat_aj_obra")
-        mats_aj = listar_materiais(obra_id_aj) if obra_id_aj else []
+        mats_aj = listar_materiais(obra_id_aj, empresa_id=emp_id_atual) if obra_id_aj else []
         if mats_aj:
             op_aj = {f"{m['codigo']} - {m['nome']} (No sistema: {m['quantidade_atual']} {m['unidade']})": m for m in mats_aj}
             aj_label = st.selectbox("Material para ajustar", list(op_aj.keys()))
@@ -1396,7 +1488,15 @@ def _render_materiais_estoque(obra_id_atual: int | None, emp_id_atual: int | Non
                 )
                 if st.form_submit_button("Confirmar Ajuste", type="primary"):
                     try:
-                        ajustar_estoque_material(obra_id_aj, mat_aj["id"], qtd_real, user["nome"], motivo)
+                        ajustar_estoque_material(
+                            obra_id_aj,
+                            mat_aj["id"],
+                            qtd_real,
+                            user["nome"],
+                            motivo,
+                            empresa_id_restrita=emp_rest,
+                            obra_id_restrito=obr_rest,
+                        )
                         st.success("Ajuste registrado e estoque atualizado!")
                         st.rerun()
                     except Exception as e:
@@ -1617,6 +1717,7 @@ def _render_custos_patrimonio(obra_id_atual: int | None, emp_id_atual: int | Non
 
 @st.fragment
 def _render_controle_epis(obra_id_atual: int | None, emp_id_atual: int | None) -> None:
+    emp_rest, obr_rest = _escopo_seguranca()
     epis = listar_epis(obra_id_atual, empresa_id=emp_id_atual)
     total_unid_epi = sum(int(e["quantidade_atual"]) for e in epis)
     valor_total_epi = sum(float(e["valor_total"] or 0) for e in epis)
@@ -1634,6 +1735,7 @@ def _render_controle_epis(obra_id_atual: int | None, emp_id_atual: int | None) -
         [
             "Estoque de EPIs",
             "Cadastrar / Entrada",
+            "Editar / Excluir EPI",
             "Entregar EPI / Função",
             "Relatório Entrada e Saída",
         ],
@@ -1660,7 +1762,7 @@ def _render_controle_epis(obra_id_atual: int | None, emp_id_atual: int | None) -
             obra_id_e = selecionar_obra_acao("epi_cad_obra")
             with st.form("form_cad_epi"):
                 cod = st.text_input("Código", placeholder="EPI-01")
-                nome = st.text_input("Nome do EPI")
+                nome = st.text_input("Nome / Descrição do EPI")
                 ca = st.text_input("Número do CA")
                 c1_e, c2_e = st.columns(2)
                 val_d = c1_e.number_input("Validade (dias)", min_value=1, value=90)
@@ -1670,7 +1772,19 @@ def _render_controle_epis(obra_id_atual: int | None, emp_id_atual: int | None) -
                 est_m = c4_e.number_input("Estoque Mínimo", min_value=0, value=5)
                 if st.form_submit_button("Cadastrar EPI", type="primary"):
                     try:
-                        cadastrar_epi(obra_id_e, cod, nome, ca, val_d, qtd_i, est_m, val_u_epi, user["nome"])
+                        cadastrar_epi(
+                            obra_id_e,
+                            cod,
+                            nome,
+                            ca,
+                            val_d,
+                            qtd_i,
+                            est_m,
+                            val_u_epi,
+                            user["nome"],
+                            empresa_id_restrita=emp_rest,
+                            obra_id_restrito=obr_rest,
+                        )
                         st.success("EPI cadastrado!")
                         st.rerun()
                     except Exception as e:
@@ -1679,7 +1793,7 @@ def _render_controle_epis(obra_id_atual: int | None, emp_id_atual: int | None) -
         with col2:
             st.subheader("Entrada de Estoque de EPI")
             obra_id_ee = selecionar_obra_acao("epi_ent_obra")
-            epis_ee = listar_epis(obra_id_ee) if obra_id_ee else []
+            epis_ee = listar_epis(obra_id_ee, empresa_id=emp_id_atual) if obra_id_ee else []
             if epis_ee:
                 op_ee = {
                     f"{e['codigo']} - {e['nome']} (Atual: {e['quantidade_atual']} | Unit: {formatar_moeda(e['valor_unitario'])})": e
@@ -1699,19 +1813,108 @@ def _render_controle_epis(obra_id_atual: int | None, emp_id_atual: int | None) -
                     obs_e = st.text_input("Observação (NF / fornecedor)")
                     if st.form_submit_button("Registrar Entrada", type="primary"):
                         try:
-                            entrada_estoque_epi(obra_id_ee, epi_sel["id"], qtd_add, user["nome"], obs_e, val_u_ent)
+                            entrada_estoque_epi(
+                                obra_id_ee,
+                                epi_sel["id"],
+                                qtd_add,
+                                user["nome"],
+                                obs_e,
+                                val_u_ent,
+                                empresa_id_restrita=emp_rest,
+                                obra_id_restrito=obr_rest,
+                            )
                             st.success("Entrada de EPI registrada!")
                             st.rerun()
                         except Exception as e:
                             st.error(f"Erro: {e}")
+            else:
+                st.info("Cadastre EPIs nesta obra primeiro.")
+
+    elif epi_sub == "Editar / Excluir EPI":
+        col_ep_ed, col_ep_exc = st.columns(2)
+        with col_ep_ed:
+            st.subheader("Editar EPI")
+            if epis:
+                op_ep_ed = {
+                    f"{e['obra_nome']} | {e['codigo']} - {e['nome']} (CA: {e.get('ca') or '-'})": e
+                    for e in epis
+                }
+                ep_ed_label = st.selectbox("Selecione o EPI para editar", list(op_ep_ed.keys()), key="epi_sel_edit")
+                ep_ed = op_ep_ed[ep_ed_label]
+                with st.form(f"form_edit_epi_{ep_ed['id']}"):
+                    ed_cod_epi = st.text_input("Código *", value=ep_ed["codigo"])
+                    ed_nome_epi = st.text_input("Nome / Descrição do EPI *", value=ep_ed["nome"])
+                    ed_ca_epi = st.text_input("Número do CA", value=ep_ed.get("ca") or "")
+                    c_ee1, c_ee2 = st.columns(2)
+                    ed_val_dias = c_ee1.number_input(
+                        "Validade (dias)",
+                        min_value=1,
+                        value=max(1, int(ep_ed.get("validade_dias") or 90)),
+                        step=1,
+                    )
+                    ed_val_unit_epi = c_ee2.number_input(
+                        "Valor Unit. (R$)",
+                        min_value=0.0,
+                        value=float(ep_ed.get("valor_unitario") or 0.0),
+                        step=0.50,
+                        format="%.2f",
+                    )
+                    ed_est_min_epi = st.number_input(
+                        "Estoque Mínimo",
+                        min_value=0,
+                        value=max(0, int(ep_ed.get("estoque_minimo") or 0)),
+                        step=1,
+                    )
+                    if st.form_submit_button("Salvar Alterações do EPI", type="primary"):
+                        try:
+                            editar_epi(
+                                epi_id=ep_ed["id"],
+                                codigo=ed_cod_epi,
+                                nome=ed_nome_epi,
+                                ca=ed_ca_epi,
+                                validade_dias=int(ed_val_dias),
+                                estoque_minimo=int(ed_est_min_epi),
+                                valor_unitario=ed_val_unit_epi,
+                                empresa_id_restrita=emp_rest,
+                                obra_id_restrito=obr_rest,
+                            )
+                            st.success("EPI atualizado com sucesso!")
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"Erro: {e}")
+            else:
+                st.info("Nenhum EPI cadastrado para editar.")
+
+        with col_ep_exc:
+            st.subheader("Excluir EPI")
+            if epis:
+                op_ep_del = {
+                    f"{e['obra_nome']} | {e['codigo']} - {e['nome']} (Saldo: {e['quantidade_atual']})": e["id"]
+                    for e in epis
+                }
+                ep_del_label = st.selectbox("Selecione o EPI para excluir", list(op_ep_del.keys()), key="epi_sel_del")
+                conf_ep_del = st.checkbox("Confirmo que desejo excluir este EPI e seu histórico.")
+                if st.button("Excluir EPI", type="secondary", disabled=not conf_ep_del):
+                    try:
+                        excluir_epi(
+                            op_ep_del[ep_del_label],
+                            empresa_id_restrita=emp_rest,
+                            obra_id_restrito=obr_rest,
+                        )
+                        st.success("EPI excluído com sucesso!")
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Erro: {e}")
+            else:
+                st.info("Nenhum EPI disponível para exclusão.")
 
     elif epi_sub == "Entregar EPI / Função":
         col1, col2 = st.columns(2)
         with col1:
             st.subheader("Entregar EPI ao Colaborador")
             obra_id_de = selecionar_obra_acao("epi_del_obra")
-            colabs = listar_colaboradores(obra_id_de) if obra_id_de else []
-            epis_d = listar_epis(obra_id_de) if obra_id_de else []
+            colabs = listar_colaboradores(obra_id_de, empresa_id=emp_id_atual) if obra_id_de else []
+            epis_d = listar_epis(obra_id_de, empresa_id=emp_id_atual) if obra_id_de else []
             if colabs and epis_d:
                 op_c = {f"{c['matricula']} - {c['nome']} ({c['funcao']})": c["id"] for c in colabs}
                 op_e = {f"{e['codigo']} - {e['nome']} (Disp: {e['quantidade_atual']})": e["id"] for e in epis_d}
@@ -1723,7 +1926,17 @@ def _render_controle_epis(obra_id_atual: int | None, emp_id_atual: int | None) -
                     obs = st.text_input("Observação")
                     if st.form_submit_button("Confirmar Entrega", type="primary"):
                         try:
-                            entregar_epi(obra_id_de, op_c[c_sel], op_e[e_sel], qtd, dt_ent.isoformat(), obs, user["nome"])
+                            entregar_epi(
+                                obra_id_de,
+                                op_c[c_sel],
+                                op_e[e_sel],
+                                qtd,
+                                dt_ent.isoformat(),
+                                obs,
+                                user["nome"],
+                                empresa_id_restrita=emp_rest,
+                                obra_id_restrito=obr_rest,
+                            )
                             st.success("Entrega registrada!")
                             st.rerun()
                         except Exception as e:
@@ -1734,7 +1947,7 @@ def _render_controle_epis(obra_id_atual: int | None, emp_id_atual: int | None) -
         with col2:
             st.subheader("Vincular EPI Obrigatório por Função")
             obra_id_vf = selecionar_obra_acao("epi_vf_obra")
-            epis_vf = listar_epis(obra_id_vf) if obra_id_vf else []
+            epis_vf = listar_epis(obra_id_vf, empresa_id=emp_id_atual) if obra_id_vf else []
             if epis_vf:
                 op_vf = {f"{e['codigo']} - {e['nome']}": e["id"] for e in epis_vf}
                 with st.form("form_vf"):
@@ -1742,7 +1955,13 @@ def _render_controle_epis(obra_id_atual: int | None, emp_id_atual: int | None) -
                     e_vf = st.selectbox("EPI Obrigatório", list(op_vf.keys()))
                     if st.form_submit_button("Vincular"):
                         try:
-                            vincular_epi_funcao(obra_id_vf, funcao, op_vf[e_vf])
+                            vincular_epi_funcao(
+                                obra_id_vf,
+                                funcao,
+                                op_vf[e_vf],
+                                empresa_id_restrita=emp_rest,
+                                obra_id_restrito=obr_rest,
+                            )
                             st.success("Vínculo salvo!")
                         except Exception as e:
                             st.error(f"Erro: {e}")
@@ -1776,6 +1995,7 @@ def _render_controle_epis(obra_id_atual: int | None, emp_id_atual: int | None) -
 
 @st.fragment
 def _render_equipamentos_ferramentas(obra_id_atual: int | None, emp_id_atual: int | None) -> None:
+    emp_rest, obr_rest = _escopo_seguranca()
     eqps = listar_equipamentos(obra_id_atual, empresa_id=emp_id_atual)
     total_eq = sum(int(e["quantidade_total"]) for e in eqps)
     disp_eq = sum(int(e["quantidade_disponivel"]) for e in eqps)
@@ -1872,7 +2092,7 @@ def _render_equipamentos_ferramentas(obra_id_atual: int | None, emp_id_atual: in
         col_eq1, col_eq2 = st.columns(2)
         with col_eq1:
             st.subheader("Novo Equipamento / Ferramenta")
-            st.caption("Apenas Código e Nome são obrigatórios. Quantidade Total e Valor Unitário podem ficar em 0.")
+            st.caption("Apenas Código e Nome/Descrição são obrigatórios. Quantidade Total e Valor Unitário podem ficar em 0.")
             obra_id_eq = selecionar_obra_acao("eq_cad_obra")
             tipo_prop_cad = st.radio(
                 "Tipo de Equipamento",
@@ -1884,7 +2104,7 @@ def _render_equipamentos_ferramentas(obra_id_atual: int | None, emp_id_atual: in
 
             with st.form("form_cad_eq"):
                 cod = st.text_input("Código / Patrimônio *", placeholder="EQP-001")
-                nome = st.text_input("Nome do Equipamento/Ferramenta *")
+                nome = st.text_input("Nome / Descrição do Equipamento *")
                 cat = st.text_input("Categoria (opcional)", placeholder="Elétrica, Manual, Medição...")
                 c_q1, c_q2 = st.columns(2)
                 qtd = c_q1.number_input("Quantidade Total (opcional)", min_value=0, value=0, step=1)
@@ -1914,6 +2134,8 @@ def _render_equipamentos_ferramentas(obra_id_atual: int | None, emp_id_atual: in
                             locadora=locadora_cad,
                             previsao_devolucao=prev_dev_cad,
                             valor_locacao=val_loc_cad,
+                            empresa_id_restrita=emp_rest,
+                            obra_id_restrito=obr_rest,
                         )
                         st.success("Equipamento cadastrado com sucesso!")
                         st.rerun()
@@ -1921,7 +2143,7 @@ def _render_equipamentos_ferramentas(obra_id_atual: int | None, emp_id_atual: in
                         st.error(f"Erro: {e}")
 
         with col_eq2:
-            st.subheader("Editar Valor / Condição (Próprio ou Alugado)")
+            st.subheader("Editar Equipamento / Ferramenta")
             if eqps:
                 op_val_eq = {
                     f"{e['obra_nome']} | {e['codigo']} - {e['nome']} [{e['propriedade']}]": e
@@ -1940,8 +2162,18 @@ def _render_equipamentos_ferramentas(obra_id_atual: int | None, emp_id_atual: in
                 )
                 eh_alugado_edit = tipo_prop_edit == "🟠 Alugado"
 
-                with st.form("form_att_val_eq"):
-                    novo_v_eq = st.number_input(
+                with st.form(f"form_att_val_eq_{eq_v_sel['id']}"):
+                    ed_cod_eq = st.text_input("Código / Patrimônio *", value=eq_v_sel["codigo"])
+                    ed_nome_eq = st.text_input("Nome / Descrição do Equipamento *", value=eq_v_sel["nome"])
+                    ed_cat_eq = st.text_input("Categoria", value=eq_v_sel.get("categoria") or "")
+                    c_ed_q1, c_ed_q2 = st.columns(2)
+                    ed_qtd_eq = c_ed_q1.number_input(
+                        "Quantidade Total",
+                        min_value=0,
+                        value=int(eq_v_sel.get("quantidade_total") or 0),
+                        step=1,
+                    )
+                    novo_v_eq = c_ed_q2.number_input(
                         "Valor Unitário (R$)",
                         min_value=0.0,
                         value=float(eq_v_sel["valor_unitario"] or 0.0),
@@ -1972,11 +2204,32 @@ def _render_equipamentos_ferramentas(obra_id_atual: int | None, emp_id_atual: in
                                 locadora=loc_edit,
                                 previsao_devolucao=prev_edit,
                                 valor_locacao=vloc_edit,
+                                nome=ed_nome_eq,
+                                codigo=ed_cod_eq,
+                                categoria=ed_cat_eq,
+                                quantidade_total=int(ed_qtd_eq),
+                                empresa_id_restrita=emp_rest,
+                                obra_id_restrito=obr_rest,
                             )
                             st.success("Equipamento atualizado com sucesso!")
                             st.rerun()
                         except Exception as e:
                             st.error(f"Erro: {e}")
+
+                st.divider()
+                st.subheader("Excluir Equipamento")
+                conf_eq_del = st.checkbox("Confirmo que desejo excluir este equipamento e seu histórico.", key=f"conf_del_eq_{eq_v_sel['id']}")
+                if st.button("Excluir Equipamento Selecionado", type="secondary", disabled=not conf_eq_del):
+                    try:
+                        excluir_equipamento(
+                            eq_v_sel["id"],
+                            empresa_id_restrita=emp_rest,
+                            obra_id_restrito=obr_rest,
+                        )
+                        st.success("Equipamento excluído com sucesso!")
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Erro: {e}")
             else:
                 st.info("Cadastre equipamentos para editar.")
 
@@ -1985,8 +2238,8 @@ def _render_equipamentos_ferramentas(obra_id_atual: int | None, emp_id_atual: in
         with col_ent:
             st.subheader("Entregar (Empréstimo)")
             obra_id_em = selecionar_obra_acao("eq_ent_obra")
-            eqs_disp = [e for e in listar_equipamentos(obra_id_em) if e["quantidade_disponivel"] > 0] if obra_id_em else []
-            colabs_eq = listar_colaboradores(obra_id_em) if obra_id_em else []
+            eqs_disp = [e for e in listar_equipamentos(obra_id_em, empresa_id=emp_id_atual) if e["quantidade_disponivel"] > 0] if obra_id_em else []
+            colabs_eq = listar_colaboradores(obra_id_em, empresa_id=emp_id_atual) if obra_id_em else []
             if eqs_disp and colabs_eq:
                 op_eq = {
                     f"{e['codigo']} - {e['nome']} [{e['propriedade']}] (Disp: {e['quantidade_disponivel']})": e["id"]
@@ -2000,7 +2253,16 @@ def _render_equipamentos_ferramentas(obra_id_atual: int | None, emp_id_atual: in
                     obs_e = st.text_input("Observação / Estado na entrega")
                     if st.form_submit_button("Registrar Entrega", type="primary"):
                         try:
-                            entregar_equipamento(obra_id_em, op_eq[eq_s], op_cl[cl_s], qtd_e, user["nome"], obs_e)
+                            entregar_equipamento(
+                                obra_id_em,
+                                op_eq[eq_s],
+                                op_cl[cl_s],
+                                qtd_e,
+                                user["nome"],
+                                obs_e,
+                                empresa_id_restrita=emp_rest,
+                                obra_id_restrito=obr_rest,
+                            )
                             st.success("Entrega registrada!")
                             st.rerun()
                         except Exception as e:
@@ -2021,7 +2283,13 @@ def _render_equipamentos_ferramentas(obra_id_atual: int | None, emp_id_atual: in
                     obs_d = st.text_input("Estado na devolução (Ex: OK, avariado...)")
                     if st.form_submit_button("Confirmar Devolução", type="primary"):
                         try:
-                            devolver_equipamento(op_dev[dev_s], user["nome"], obs_d)
+                            devolver_equipamento(
+                                op_dev[dev_s],
+                                user["nome"],
+                                obs_d,
+                                empresa_id_restrita=emp_rest,
+                                obra_id_restrito=obr_rest,
+                            )
                             st.success("Devolução registrada!")
                             st.rerun()
                         except Exception as e:
@@ -2034,7 +2302,7 @@ def _render_equipamentos_ferramentas(obra_id_atual: int | None, emp_id_atual: in
         with col_q1:
             st.subheader("Marcar Equipamento como Quebrado")
             obra_id_q = selecionar_obra_acao("eq_queb_obra")
-            eqs_disp_q = [e for e in listar_equipamentos(obra_id_q) if int(e["quantidade_disponivel"]) > 0] if obra_id_q else []
+            eqs_disp_q = [e for e in listar_equipamentos(obra_id_q, empresa_id=emp_id_atual) if int(e["quantidade_disponivel"]) > 0] if obra_id_q else []
             if eqs_disp_q:
                 op_eq_q = {
                     f"{e['codigo']} - {e['nome']} [{e['propriedade']}] (Disp: {e['quantidade_disponivel']})": e
@@ -2059,6 +2327,8 @@ def _render_equipamentos_ferramentas(obra_id_atual: int | None, emp_id_atual: in
                                 quantidade=int(qtd_q),
                                 motivo=motivo_q,
                                 registrado_por=user["nome"],
+                                empresa_id_restrita=emp_rest,
+                                obra_id_restrito=obr_rest,
                             )
                             st.success("Equipamento marcado como quebrado e descontado do disponível!")
                             st.rerun()
@@ -2084,6 +2354,8 @@ def _render_equipamentos_ferramentas(obra_id_atual: int | None, emp_id_atual: in
                                 quebra_id=op_ret[ret_sel],
                                 resolvido_por=user["nome"],
                                 observacao_resolucao=obs_ret,
+                                empresa_id_restrita=emp_rest,
+                                obra_id_restrito=obr_rest,
                             )
                             st.success("Equipamento retirado da condição de quebrado e devolvido ao disponível!")
                             st.rerun()
@@ -2165,6 +2437,7 @@ def _render_equipamentos_ferramentas(obra_id_atual: int | None, emp_id_atual: in
 
 @st.fragment
 def _render_colaboradores(obra_id_atual: int | None, emp_id_atual: int | None) -> None:
+    emp_rest, obr_rest = _escopo_seguranca()
     colabs = listar_colaboradores(obra_id_atual, empresa_id=emp_id_atual)
     funcoes_distintas = len({c["funcao"].strip().upper() for c in colabs})
 
@@ -2183,7 +2456,14 @@ def _render_colaboradores(obra_id_atual: int | None, emp_id_atual: int | None) -
             funcao = st.text_input("Função")
             if st.form_submit_button("Cadastrar", type="primary"):
                 try:
-                    cadastrar_colaborador(obra_id_c, mat, nome, funcao)
+                    cadastrar_colaborador(
+                        obra_id_c,
+                        mat,
+                        nome,
+                        funcao,
+                        empresa_id_restrita=emp_rest,
+                        obra_id_restrito=obr_rest,
+                    )
                     st.success("Colaborador cadastrado!")
                     st.rerun()
                 except Exception as e:
@@ -2350,6 +2630,10 @@ elif pagina == "Colaboradores":
 
 # ===================== 7. OBRAS E ACESSOS (MASTER / SUPER ADMIN) =====================
 elif pagina == "Obras e Acessos" and user["perfil"] in ("master", "super_admin"):
+    emp_rest_oa = None if user["perfil"] == "super_admin" else user["empresa_id"]
+    if user["perfil"] == "master":
+        st.info(f"Gestão isolada da empresa: **{user.get('empresa_nome') or 'Sua Empresa'}**. Apenas obras e logins desta empresa são exibidos e gerenciados aqui.")
+
     oa_sub = render_subnav(
         "Seção Obras e Acessos",
         [
@@ -2398,7 +2682,11 @@ elif pagina == "Obras e Acessos" and user["perfil"] in ("master", "super_admin")
                 conf_ob = st.checkbox("Confirmo que desejo excluir esta obra e todos os dados vinculados.")
                 if st.button("Excluir Obra", disabled=not conf_ob):
                     try:
-                        excluir_obra(op_ob[ob_del], responsavel=user["nome"])
+                        excluir_obra(
+                            op_ob[ob_del],
+                            responsavel=user["nome"],
+                            empresa_id_restrita=emp_rest_oa,
+                        )
                         st.success("Obra excluída com sucesso!")
                         st.rerun()
                     except Exception as e:
@@ -2460,7 +2748,12 @@ elif pagina == "Obras e Acessos" and user["perfil"] in ("master", "super_admin")
                 conf_u_del = st.checkbox("Confirmo a exclusão permanente deste login de acesso.")
                 if st.button("Excluir Login", disabled=not conf_u_del):
                     try:
-                        excluir_usuario(op_u_del[u_del_label], user["id"], responsavel=user["nome"])
+                        excluir_usuario(
+                            op_u_del[u_del_label],
+                            user["id"],
+                            responsavel=user["nome"],
+                            empresa_id_restrita=emp_rest_oa,
+                        )
                         st.success("Login excluído com sucesso!")
                         st.rerun()
                     except Exception as e:
