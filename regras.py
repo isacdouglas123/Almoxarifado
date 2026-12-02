@@ -513,6 +513,91 @@ def cadastrar_colaborador(
 
 
 @_cache_leitura
+def editar_colaborador(
+    colaborador_id: int,
+    matricula: str,
+    nome: str,
+    funcao: str,
+    empresa_id_restrita: int | None = None,
+    obra_id_restrito: int | None = None,
+) -> None:
+    if not matricula.strip() or not nome.strip() or not funcao.strip():
+        raise ValueError("Matrícula, nome e função são obrigatórios.")
+    conn = conectar()
+    try:
+        cur = conn.cursor()
+        colab = cur.execute("SELECT * FROM colaboradores WHERE id = ?", (colaborador_id,)).fetchone()
+        if not colab:
+            raise ValueError("Colaborador não encontrado.")
+        _validar_obra_empresa(conn, colab["obra_id"], empresa_id_restrita, obra_id_restrito)
+
+        mat_limpa = matricula.strip().upper()
+        dup = cur.execute(
+            "SELECT id FROM colaboradores WHERE obra_id = ? AND matricula = ? AND id != ?",
+            (colab["obra_id"], mat_limpa, colaborador_id),
+        ).fetchone()
+        if dup:
+            raise ValueError(f"Já existe outro colaborador com a matrícula '{mat_limpa}' nesta obra.")
+
+        cur.execute(
+            """
+            UPDATE colaboradores
+            SET matricula = ?, nome = ?, funcao = ?
+            WHERE id = ?
+            """,
+            (mat_limpa, nome.strip(), funcao.strip(), colaborador_id),
+        )
+        conn.commit()
+        limpar_cache_dados()
+    finally:
+        conn.close()
+
+
+def excluir_colaborador(
+    colaborador_id: int,
+    empresa_id_restrita: int | None = None,
+    obra_id_restrito: int | None = None,
+) -> None:
+    conn = conectar()
+    try:
+        cur = conn.cursor()
+        colab = cur.execute("SELECT id, obra_id FROM colaboradores WHERE id = ?", (colaborador_id,)).fetchone()
+        if not colab:
+            raise ValueError("Colaborador não encontrado.")
+        _validar_obra_empresa(conn, colab["obra_id"], empresa_id_restrita, obra_id_restrito)
+
+        eq_em_uso = cur.execute(
+            "SELECT id FROM movimentacoes_equipamentos WHERE colaborador_id = ? AND status = 'EM USO' LIMIT 1",
+            (colaborador_id,),
+        ).fetchone()
+        if eq_em_uso:
+            raise ValueError("Não é possível excluir: este colaborador possui equipamento(s) EM USO pendente(s) de devolução.")
+
+        tem_hist_epi = cur.execute(
+            "SELECT id FROM movimentacoes_epi WHERE colaborador_id = ? LIMIT 1",
+            (colaborador_id,),
+        ).fetchone()
+        tem_ent_epi = cur.execute(
+            "SELECT id FROM entregas_epi WHERE colaborador_id = ? LIMIT 1",
+            (colaborador_id,),
+        ).fetchone()
+        tem_hist_eq = cur.execute(
+            "SELECT id FROM movimentacoes_equipamentos WHERE colaborador_id = ? LIMIT 1",
+            (colaborador_id,),
+        ).fetchone()
+
+        if tem_hist_epi or tem_ent_epi or tem_hist_eq:
+            # Inativa o colaborador para preservar todo o histórico de EPIs e equipamentos
+            cur.execute("UPDATE colaboradores SET ativo = 0 WHERE id = ?", (colaborador_id,))
+        else:
+            cur.execute("DELETE FROM colaboradores WHERE id = ?", (colaborador_id,))
+
+        conn.commit()
+        limpar_cache_dados()
+    finally:
+        conn.close()
+
+
 def listar_colaboradores(obra_id: int | None = None, empresa_id: int | None = None):
     conn = conectar()
     try:

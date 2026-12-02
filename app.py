@@ -25,11 +25,13 @@ from regras import (
     criar_obra,
     criar_usuario,
     devolver_equipamento,
+    editar_colaborador,
     editar_epi,
     editar_material,
     entrada_estoque_epi,
     entregar_epi,
     entregar_equipamento,
+    excluir_colaborador,
     excluir_empresa,
     excluir_epi,
     excluir_equipamento,
@@ -2446,36 +2448,100 @@ def _render_colaboradores(obra_id_atual: int | None, emp_id_atual: int | None) -
         ("Funções Cadastradas", str(funcoes_distintas)),
     ])
 
-    c1, c2 = st.columns([1, 2])
-    with c1:
-        st.subheader("Novo Colaborador")
-        obra_id_c = selecionar_obra_acao("col_cad_obra")
-        with st.form("form_cad_colab"):
-            mat = st.text_input("Matrícula")
-            nome = st.text_input("Nome Completo")
-            funcao = st.text_input("Função")
-            if st.form_submit_button("Cadastrar", type="primary"):
-                try:
-                    cadastrar_colaborador(
-                        obra_id_c,
-                        mat,
-                        nome,
-                        funcao,
-                        empresa_id_restrita=emp_rest,
-                        obra_id_restrito=obr_rest,
-                    )
-                    st.success("Colaborador cadastrado!")
-                    st.rerun()
-                except Exception as e:
-                    st.error(f"Erro: {e}")
-    with c2:
-        st.subheader("Lista de Colaboradores")
-        if colabs:
-            df_col = pd.DataFrame(colabs)[["obra_nome", "matricula", "nome", "funcao"]]
-            df_col.columns = ["Obra", "Matrícula", "Nome", "Função"]
-            st.dataframe(df_col, use_container_width=True, hide_index=True)
+    col_sub = render_subnav(
+        "Seção Colaboradores",
+        [
+            "Lista e Cadastro",
+            "Editar / Excluir Colaborador",
+        ],
+        key="nav_sub_colaboradores",
+    )
+
+    if col_sub == "Lista e Cadastro":
+        c1, c2 = st.columns([1, 2])
+        with c1:
+            st.subheader("Novo Colaborador")
+            obra_id_c = selecionar_obra_acao("col_cad_obra")
+            with st.form("form_cad_colab"):
+                mat = st.text_input("Matrícula")
+                nome = st.text_input("Nome Completo")
+                funcao = st.text_input("Função")
+                if st.form_submit_button("Cadastrar", type="primary"):
+                    try:
+                        cadastrar_colaborador(
+                            obra_id_c,
+                            mat,
+                            nome,
+                            funcao,
+                            empresa_id_restrita=emp_rest,
+                            obra_id_restrito=obr_rest,
+                        )
+                        st.success("Colaborador cadastrado!")
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Erro: {e}")
+        with c2:
+            st.subheader("Lista de Colaboradores")
+            if colabs:
+                df_col = pd.DataFrame(colabs)[["obra_nome", "matricula", "nome", "funcao"]]
+                df_col.columns = ["Obra", "Matrícula", "Nome", "Função"]
+                st.dataframe(df_col, use_container_width=True, hide_index=True)
+            else:
+                st.info("Nenhum colaborador cadastrado.")
+
+    elif col_sub == "Editar / Excluir Colaborador":
+        if not colabs:
+            st.info("Nenhum colaborador ativo cadastrado para editar ou excluir.")
         else:
-            st.info("Nenhum colaborador cadastrado.")
+            col_ed, col_ex = st.columns(2)
+            with col_ed:
+                st.subheader("Editar Colaborador")
+                op_col_ed = {
+                    f"{c['obra_nome']} | {c['matricula']} - {c['nome']} ({c['funcao']})": c
+                    for c in colabs
+                }
+                esc_col_ed = st.selectbox("Selecione o colaborador", list(op_col_ed.keys()), key="col_sel_edit")
+                c_ed = op_col_ed[esc_col_ed]
+                with st.form(f"form_edit_colab_{c_ed['id']}"):
+                    ed_mat = st.text_input("Matrícula *", value=c_ed["matricula"])
+                    ed_nome = st.text_input("Nome Completo *", value=c_ed["nome"])
+                    ed_funcao = st.text_input("Função *", value=c_ed["funcao"])
+                    if st.form_submit_button("Salvar Alterações", type="primary"):
+                        try:
+                            editar_colaborador(
+                                colaborador_id=c_ed["id"],
+                                matricula=ed_mat,
+                                nome=ed_nome,
+                                funcao=ed_funcao,
+                                empresa_id_restrita=emp_rest,
+                                obra_id_restrito=obr_rest,
+                            )
+                            st.success("Colaborador atualizado com sucesso!")
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"Erro: {e}")
+
+            with col_ex:
+                st.subheader("Excluir Colaborador")
+                op_col_del = {
+                    f"{c['obra_nome']} | {c['matricula']} - {c['nome']} ({c['funcao']})": c
+                    for c in colabs
+                }
+                esc_col_del = st.selectbox("Selecione o colaborador para excluir", list(op_col_del.keys()), key="col_sel_del")
+                c_del = op_col_del[esc_col_del]
+                st.caption("Se o colaborador já tiver histórico de EPIs ou equipamentos devolvidos, ele será inativado para preservar os relatórios.")
+                conf_col_del = st.checkbox("Confirmo que desejo excluir/inativar este colaborador.", key=f"conf_del_col_{c_del['id']}")
+                if st.button("Excluir Colaborador", type="secondary", disabled=not conf_col_del):
+                    try:
+                        excluir_colaborador(
+                            colaborador_id=c_del["id"],
+                            empresa_id_restrita=emp_rest,
+                            obra_id_restrito=obr_rest,
+                        )
+                        st.success("Colaborador removido da lista de ativos!")
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Erro: {e}")
 
 
 st.markdown(
