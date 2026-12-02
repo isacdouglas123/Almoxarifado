@@ -64,9 +64,14 @@ from seed import popular_dados_iniciais
 BASE_DIR = Path(__file__).resolve().parent
 
 st.set_page_config(
-    page_title="OBRACONTROL | Plataforma de Engenharia",
+    page_title="OBRACONTROL | Sistema de Gestão de Obras e Almoxarifado",
     layout="wide",
     initial_sidebar_state="expanded",
+)
+
+st.markdown(
+    '<meta name="google-site-verification" content="M9JXkbPt2z-5Cf3jxqbhvlsHrgWziNZ2gPDi6Ku2hjs" />',
+    unsafe_allow_html=True,
 )
 
 if "banco_inicializado" not in st.session_state:
