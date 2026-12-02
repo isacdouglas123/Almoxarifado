@@ -63,8 +63,6 @@ from seed import popular_dados_iniciais
 
 BASE_DIR = Path(__file__).resolve().parent
 
-st.markdown('<meta name="google-site-verification" content="b67561ef9d7d23d5" />', unsafe_allow_html=True)
-
 st.set_page_config(
     page_title="OBRACONTROL | Plataforma de Engenharia",
     layout="wide",
